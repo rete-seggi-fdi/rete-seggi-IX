@@ -8,7 +8,7 @@ if (window.top !== window.self) {
 }
 
 window.SEGGI_CONFIG = Object.freeze({
-  appVersion: '14.1.10',
+  appVersion: '14.1.11',
   buildDate: '2026-09-28',
   environment: 'production',
   latestVersionUrl: 'build-info.json',

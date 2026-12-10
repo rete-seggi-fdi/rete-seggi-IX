@@ -202,7 +202,7 @@ const RUNTIME_CONFIG = window.SEGGI_CONFIG || {};
 const BACKEND_URL = String(RUNTIME_CONFIG.backendUrl || '').trim();
 const APP_VERSION = String(RUNTIME_CONFIG.appVersion || '14.1.6');
 const REQUEST_TIMEOUT_MS = Number(RUNTIME_CONFIG.requestTimeoutMs || 60000);
-const LOGIN_TIMEOUT_MS = Math.min(12000, Math.max(6000, REQUEST_TIMEOUT_MS));
+const LOGIN_TIMEOUT_MS = Math.min(30000, Math.max(6000, REQUEST_TIMEOUT_MS));
 const API_CLIENT = window.SeggioAPI ? window.SeggioAPI.create({ backendUrl: BACKEND_URL, timeoutMs: REQUEST_TIMEOUT_MS }) : null;
 // Il login usa lo stesso endpoint e gli stessi controlli, ma con timeout più breve:
 // non rallenta gli accessi riusciti e restituisce prima un aiuto utile quando il
@@ -1125,7 +1125,8 @@ function popolaSelectMunicipi() {
   const sel = $('#selectMunicipio');
   sel.innerHTML = '<option value="">Seleziona&hellip;</option>';
   const attivi = new Set((STATE.config && STATE.config.municipi || []).filter(m => m.attivo).map(m => m.m));
-  Object.keys(NOMI_MUNICIPI).sort().forEach((mu) => {
+  const abilitati = Array.isArray(RUNTIME_CONFIG.enabledMunicipalities) && RUNTIME_CONFIG.allowAllMunicipalitiesData !== true ? RUNTIME_CONFIG.enabledMunicipalities : null;
+  Object.keys(NOMI_MUNICIPI).sort().filter((mu) => !abilitati || abilitati.includes(mu)).forEach((mu) => {
     const opt = document.createElement('option');
     opt.value = mu;
     opt.textContent = NOMI_MUNICIPI[mu] + (attivi.size && !attivi.has(mu) ? ' (non attivo)' : '');
@@ -2749,8 +2750,22 @@ async function inviaAlBackend(payload) {
   return data;
 }
 
+// Salva in coda solo l'elemento indicato, rileggendo la coda aggiornata: evita di
+// sovrascrivere invii accodati dall'utente mentre un invio era in corso.
+function salvaItemInCoda_(queueKey, item, firmaPayload) {
+  const coda = loadJSON(queueKey, []);
+  const stored = coda.find((x) => x && x.idInvio === item.idInvio);
+  if (!stored) return false;
+  if (firmaPayload && JSON.stringify(stored.payload) !== firmaPayload) return false;
+  ['status', 'tentativi', 'ultimoTentativo', 'ultimoErrore', 'codiceErrore', 'sincronizzatoIl', 'rispostaServer', 'payload']
+    .forEach((k) => { if (item[k] !== undefined) stored[k] = item[k]; });
+  return saveJSON(queueKey, coda);
+}
+
 async function provaSvuotaCode() {
   if (sincronizzazioneInCorso || !navigator.onLine || !backendConfigurato()) return false;
+  // Senza sessione attiva i dati restano sul telefono: niente tentativi né avvisi ripetuti.
+  if (!sessionToken()) return false;
   sincronizzazioneInCorso = true;
   let almenoUnSuccesso = false;
   try {
@@ -2763,7 +2778,8 @@ async function provaSvuotaCode() {
         // L'utente può correggere il tentativo oppure usare “Invia come nuovo”.
         if (item.status === QUEUE_STATUS.ACTION_REQUIRED && ['CORRECTION_TARGET_NOT_FOUND', 'CORRECTION_NOT_ALLOWED', 'ALREADY_SUPERSEDED', 'ACTIVE_SCRUTINY_EXISTS', 'MULTIPLE_ACTIVE_SCRUTINIES', 'INVALID_DATA'].includes(item.codiceErrore)) continue;
         item.status = QUEUE_STATUS.SENDING; item.ultimoTentativo = new Date().toISOString(); cambiato = true;
-        saveJSON(queueKey, coda);
+        const firmaPayload = JSON.stringify(item.payload);
+        salvaItemInCoda_(queueKey, item, firmaPayload);
         aggiornaBadgeInCoda();
         try {
           const risposta = await inviaAlBackend(item.payload);
@@ -2814,7 +2830,7 @@ async function provaSvuotaCode() {
             item.status = QUEUE_STATUS.LOCAL;
             item.ultimoErrore = 'Sessione da rinnovare prima della sincronizzazione.';
             item.codiceErrore = e.code;
-            saveJSON(queueKey, coda);
+            salvaItemInCoda_(queueKey, item, firmaPayload);
             clearSessionCredentials();
             showToast('Sessione scaduta: effettua nuovamente l’accesso. Gli invii restano conservati sul telefono.', 6500);
             return false;
@@ -2831,9 +2847,8 @@ async function provaSvuotaCode() {
           }
         }
         cambiato = true;
-        saveJSON(queueKey, coda);
+        salvaItemInCoda_(queueKey, item, firmaPayload);
       }
-      if (cambiato) saveJSON(queueKey, coda);
     }
   } finally {
     sincronizzazioneInCorso = false;
@@ -3637,7 +3652,13 @@ async function avvia() {
   const personaEsistente = loadJSON(LS.PERSONA, null);
   const seggiEsistenti = loadJSON(LS.SEGGI, []);
 
-  if (!ownerEsistente || !tokenEsistente || !personaEsistente || !personaEsistente.nome || !seggiEsistenti.length) {
+  // Sessione assente/scaduta ma dati locali presenti: l'app resta utilizzabile (dati salvati
+  // sul telefono, invio sospeso) invece di bloccare chi è senza rete al seggio.
+  const sessioneAssenteConDatiLocali = !!(ownerEsistente && !tokenEsistente && personaEsistente && personaEsistente.nome && seggiEsistenti.length);
+  if (sessioneAssenteConDatiLocali) {
+    setTimeout(() => showToast('Sessione non attiva: puoi inserire i dati, restano sul telefono. Per inviarli tocca Esci e accedi di nuovo.', 8000), 600);
+  }
+  if (!ownerEsistente || (!tokenEsistente && !sessioneAssenteConDatiLocali) || !personaEsistente || !personaEsistente.nome || !seggiEsistenti.length) {
     clearSessionCredentials();
     removeJSON(LS.PERSONA);
     removeJSON(LS.SEGGI);

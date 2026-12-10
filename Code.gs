@@ -1508,7 +1508,7 @@ function salvaDettagliScrutinio(idInvio, body) {
         idInvio,
         municipio,
         sezione,
-        l.livello || '',
+        testoSicuroFoglio_(normalizzaLivelloDashboard_(l.livello), 40),
         testoSicuroFoglio_(l.nome, 160),
         numOrVuoto(l.voti)
       ];
@@ -1526,7 +1526,7 @@ function salvaDettagliScrutinio(idInvio, body) {
         idInvio,
         municipio,
         sezione,
-        p.livello || '',
+        testoSicuroFoglio_(normalizzaLivelloDashboard_(p.livello), 40),
         testoSicuroFoglio_(p.candidato, 160),
         numOrVuoto(p.voti)
       ];
@@ -1599,8 +1599,10 @@ function validaVociNumeriche_(voci, campoNome, campoVoti, etichetta) {
     const voce = voci[i] || {};
     const nome = String(voce[campoNome] || '').trim();
     if (!nome || nome.length > 160) return etichetta + ': nome mancante o troppo lungo.';
-    const livello = String(voce.livello || '').trim().toLowerCase();
-    const chiave = livello + '|' + nome.toLowerCase();
+    const livelloNorm = voce.livello === undefined ? '' : normalizzaLivelloDashboard_(voce.livello);
+    if (voce.livello !== undefined && livelloNorm !== 'Comune' && livelloNorm !== 'Municipio') return etichetta + ': livello non valido.';
+    const livello = livelloNorm.toLowerCase();
+    const chiave = livello + '|' + normalizzaNomeListaDashboard_(nome);
     if (viste[chiave]) return etichetta + ': voce duplicata (' + nome + ').';
     viste[chiave] = true;
     if (interoNonNegativo_(voce[campoVoti], true) === null) {
@@ -1732,9 +1734,9 @@ function validaDatiScrutinio(body) {
   const sommaPresidenti = (body.presidenti || []).reduce(function(t, v) { return t + Number(v.voti || 0); }, 0);
   if (sommaSindaci > campi[0]) return 'La somma dei voti ai candidati sindaco non può superare le schede valide del Comune.';
   if (sommaPresidenti > campi[4]) return 'La somma dei voti ai candidati presidente non può superare le schede valide del Municipio.';
-  const sommaListeComune = (body.liste || []).filter(function(v) { return String(v.livello || '').toLowerCase() === 'comune'; })
+  const sommaListeComune = (body.liste || []).filter(function(v) { return normalizzaLivelloDashboard_(v.livello) === 'Comune'; })
     .reduce(function(t, v) { return t + Number(v.voti || 0); }, 0);
-  const sommaListeMunicipio = (body.liste || []).filter(function(v) { return String(v.livello || '').toLowerCase() === 'municipio'; })
+  const sommaListeMunicipio = (body.liste || []).filter(function(v) { return normalizzaLivelloDashboard_(v.livello) === 'Municipio'; })
     .reduce(function(t, v) { return t + Number(v.voti || 0); }, 0);
   if (sommaListeComune > campi[0] || sommaListeMunicipio > campi[4]) {
     return 'La somma dei voti di lista non può superare le schede valide.';

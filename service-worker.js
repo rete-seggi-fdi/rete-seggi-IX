@@ -1,13 +1,13 @@
 'use strict';
 
 /* Service worker per Rete Seggi FdI.
-   Strategia: cache-first per i file dell'app (sempre disponibile offline),
+   Strategia: network-first con timeout breve per i file dell'app (con segnale debole si usa la copia in cache),
    network-first con fallback in cache per i dati di sezione/via
    (così se cambiano vengono aggiornati appena c'è connessione).
    Le richieste verso il backend (Apps Script, altro dominio) non vengono
    mai intercettate: passano sempre direttamente alla rete. */
 
-const VERSIONE = 'seggiolink-v14.1.10-conservative-c2';
+const VERSIONE = 'seggiolink-v14.1.11-fix-coda-offline';
 const CACHE_SHELL = 'shell-' + VERSIONE;
 const CACHE_DATI = 'dati-' + VERSIONE;
 
@@ -20,6 +20,7 @@ const FILE_APP = [
   './frame-guard.js',
   './manifest.json',
   './data/indice-sezioni.json',
+  './data/municipio-09.json',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/apple-touch-icon.png',
@@ -70,21 +71,31 @@ self.addEventListener('fetch', (event) => {
   // File dell'app (HTML/JS/CSS): network-first, con fallback alla cache solo se offline.
   // Così ogni aggiornamento pubblicato è visibile subito al primo caricamento con
   // connessione, e l'app resta comunque utilizzabile offline grazie al fallback.
-  event.respondWith(
-    fetch(event.request).then((res) => {
+  event.respondWith((async () => {
+    const cached = await caches.match(event.request, { ignoreSearch: true });
+    const rete = fetch(event.request).then((res) => {
       if (res && res.ok) {
         const copia = res.clone();
         caches.open(CACHE_SHELL).then((cache) => cache.put(event.request, copia));
       }
       return res;
-    }).catch(async () => {
-      const cached = await caches.match(event.request, { ignoreSearch: true });
+    });
+    try {
+      // Con una copia in cache, se la rete non risponde entro 4 secondi si usa la cache
+      // (la rete continua in background e aggiorna la cache per la volta successiva).
+      if (cached) {
+        const scaduto = new Promise((resolve) => setTimeout(() => resolve(null), 4000));
+        rete.catch(() => {});
+        return (await Promise.race([rete, scaduto])) || cached;
+      }
+      return await rete;
+    } catch (e) {
       if (cached) return cached;
       if (event.request.mode === 'navigate') return caches.match('./index.html', { ignoreSearch: true });
       return new Response('Contenuto non disponibile offline.', {
         status: 503,
         headers: { 'Content-Type': 'text/plain; charset=utf-8' },
       });
-    })
-  );
+    }
+  })());
 });
