@@ -167,7 +167,7 @@ function mergeRegistryWithGeo(){
 function registryForSection(section){
   return registryBySection.get(normSection(section))||null;
 }
-function ensureLeaflet(){if(window.L)return Promise.resolve(window.L);if(leafletPromise)return leafletPromise;leafletPromise=new Promise((resolve,reject)=>{if(!document.querySelector('link[data-seggi-leaflet]')){const link=document.createElement('link');link.rel='stylesheet';link.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';link.integrity='sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=';link.crossOrigin='anonymous';link.referrerPolicy='no-referrer';link.dataset.seggiLeaflet='1';document.head.appendChild(link)}const script=document.createElement('script');script.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';script.integrity='sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=';script.crossOrigin='anonymous';script.referrerPolicy='no-referrer';script.onload=()=>window.L?resolve(window.L):reject(new Error('Libreria mappa non inizializzata.'));script.onerror=()=>reject(new Error('Impossibile caricare la libreria della mappa.'));document.head.appendChild(script)});return leafletPromise}
+function ensureLeaflet(){if(window.L)return Promise.resolve(window.L);if(leafletPromise)return leafletPromise;leafletPromise=new Promise((resolve,reject)=>{if(!document.querySelector('link[data-seggi-leaflet]')){const link=document.createElement('link');link.rel='stylesheet';link.href='vendor/leaflet/leaflet.css?v=194';link.dataset.seggiLeaflet='1';document.head.appendChild(link)}const script=document.createElement('script');script.src='vendor/leaflet/leaflet.js?v=194';script.onload=()=>window.L?resolve(window.L):reject(new Error('Libreria mappa non inizializzata.'));script.onerror=()=>{leafletPromise=null;reject(new Error('Impossibile caricare la libreria della mappa.'))};document.head.appendChild(script)});return leafletPromise}
 function prepareMapLayout(){
   const view=$('#view-map');
   if(!view)return null;
@@ -200,7 +200,7 @@ function prepareMapLayout(){
     list.style.padding='2px 4px 8px 2px';
   }
   const version=[...document.querySelectorAll('small,.brand-subtitle')].find(x=>/CONTROL CENTER/i.test(x.textContent||''));
-  if(version)version.textContent='CONTROL CENTER 14.1.7';
+  if(version)version.textContent='CONTROL CENTER 14.1.8';
   return {layout,aside,list,staticPanel};
 }
 function ensureMapContainer(){
@@ -930,7 +930,7 @@ function renderSystemStatus(){
   label.textContent=state==='ok'?'SISTEMA OPERATIVO':state==='critical'?'INTERVENTO NECESSARIO':'ATTENZIONE';
   detail.textContent=state==='ok'?'Tutti i controlli operativi principali risultano regolari.':state==='critical'?'È presente almeno una criticità che richiede verifica.':'Il sistema è operativo con uno o più avvisi da controllare.';
   $('#systemCheckedAt').textContent='Verificato '+systemDate(s.serverTime);
-  $('#systemFrontendVersion').textContent='14.1.7';
+  $('#systemFrontendVersion').textContent='14.2.0';
   $('#systemBackendVersion').textContent=String(s.versioneBackend||'—').replace('-security-session-registry-production','').replace('-performance-production','');
   $('#systemBackendEnv').textContent=String(s.ambiente||'—');
   $('#systemSections').textContent=fmt(s.sezioniAttive||0);

@@ -16,15 +16,40 @@
  * ------------------------------------------------------------------
  */
 
-const CODICE_BACKEND_VERSIONE = '14.0.7-security-production';
+const CODICE_BACKEND_VERSIONE = '14.1.11-livello-hardening-production';
 const APP_ENVIRONMENT = 'production';
 const TIMEOUT_LOCK_INVII_MS = 90000;
+const TIMEOUT_LOCK_SCRUTINIO_MS_14110 = 30000;
+const SCRUTINIO_PARTIAL_PREFIX_14110 = 'SCR_PARTIAL_14110_';
 const MAX_POST_BODY_BYTES = 220 * 1024;
 const MAX_ID_INVIO_LENGTH = 96;
 const MAX_CONTEGGIO_SEZIONE = 1000000;
 const CONFIG_CACHE_SECONDS = 120;
+const RAPPRESENTANTI_LOGIN_CACHE_SECONDS = 15 * 60;
+const BACKUP_FOLDER_NAME = 'SeggioLink Backup Produzione';
+const BACKUP_FOLDER_SECURITY_VERSION = '14.1.1';
+const DASHBOARD_SNAPSHOT_COOLDOWN_MS = 5 * 60 * 1000;
+const BACKUP_RETENTION_COUNT = 48;
+const BACKUP_TRIGGER_HANDLER = 'creaSnapshotAutomatico_';
+const BACKUP_WORKER_HANDLER = 'eseguiSnapshotPendente_';
+const BACKUP_FINALIZER_HANDLER = 'finalizzaSnapshotPendente_';
+const BACKUP_CLEANUP_HANDLER = 'pulisciSnapshotVecchiAutomatico_';
+const BACKUP_PENDING_MAX_AGE_MS = 20 * 60 * 1000;
+const BACKUP_RECENT_FOR_DESTRUCTIVE_MS = 15 * 60 * 1000;
 const ACCESS_CODE_DELIVERY_SHEET = 'Codici Accesso - CONSEGNA';
 const MUNICIPIO_ABILITATO = '09';
+
+// 14.1.7 PERFORMANCE: il Control Center usa una vista compatta, aggiornata
+// nello stesso lock degli invii. In questo modo la lettura web non deve
+// scandire tutti i fogli elettorali a ogni refresh.
+const DASHBOARD_LIVE_READY_KEY = 'DASHBOARD_LIVE_1417_READY';
+const DASHBOARD_LIVE_DIRTY_KEY = 'DASHBOARD_LIVE_1417_DIRTY';
+const DASHBOARD_LIVE_LAST_BUILT_KEY = 'DASHBOARD_LIVE_1417_LAST_BUILT_AT';
+const DASHBOARD_WEB_REVISION_KEY = 'DASHBOARD_WEB_REVISION_1417';
+const DASHBOARD_RESULTS_REVISION_KEY = 'DASHBOARD_RESULTS_REVISION_1417';
+const DASHBOARD_QUICK_CACHE_PREFIX = 'dashboard_quick_1417_';
+const DASHBOARD_RESULTS_CACHE_PREFIX = 'dashboard_results_1417_';
+const DASHBOARD_LIVE_CACHE_SECONDS = 5 * 60;
 
 // Archivio dati ufficiale: il backend legge e scrive sempre in questo file.
 const DATABASE_SPREADSHEET_ID = '12CYuUXWWMUCsClHyI3A2B21A1cvLEOBdBiN5bVDJjOU';
@@ -49,13 +74,31 @@ const FOGLI = {
   LOG: 'Log Errori',
   LOG_TECNICO: 'Log Tecnico',
   DASHBOARD_AFFLUENZA: 'Dashboard Affluenza',
+  DASHBOARD_LIVE: 'Dashboard Live 14.1.7',
 };
 
 // Colonne extra aggiunte agli invii di Affluenza e Scrutinio per gestire
 // le correzioni in modo sicuro (vedi APPLICA_CORREZIONE più sotto).
+// 14.1.8 - indice anti-duplicato leggero usato nel tratto protetto dal lock.
+// Evita letture/scritture della Dashboard Live mentre il lock globale è detenuto.
+const ACTIVE_GUARDS_READY_KEY_1418 = 'ACTIVE_GUARDS_READY_1418';
+const ACTIVE_AFF_GUARD_PREFIX_1418 = 'ACTIVE_AFF_1418_';
+const ACTIVE_SCR_GUARD_PREFIX_1418 = 'ACTIVE_SCR_1418_';
+
 const COLONNE_STATO = [
   'Correzione di', 'Motivo correzione', 'Versione app',
   'Stato', 'Sostituito Da'
+];
+
+const DASHBOARD_LIVE_HEADERS_1417 = [
+  'Chiave', 'Municipio', 'Sezione', 'Attivo', 'Rappresentante',
+  'Affluenza Timestamp', 'Affluenza ID', 'Giorno', 'Orario',
+  'Affluenza Elettori', 'Maschi', 'Femmine', 'Totale', 'Percentuale',
+  'Affluenza Correzione', 'Affluenza Slots JSON',
+  'Scrutinio Timestamp', 'Scrutinio ID', 'Scrutinio Elettori', 'Votanti',
+  'Comune Valide', 'Comune Bianche', 'Comune Nulle', 'Comune Contestate',
+  'Municipio Valide', 'Municipio Bianche', 'Municipio Nulle', 'Municipio Contestate',
+  'Liste JSON', 'Scrutinio Attivi', 'Aggiornato Il'
 ];
 
 const NOMI_MUNICIPI = {
@@ -85,6 +128,23 @@ function mostraVersioneCodice() {
 
 function normalizzaAzioneInvio(valore) {
   return String(valore || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+}
+
+/** Unica interpretazione ufficiale dei valori booleani/Attivo nel progetto. */
+function valoreAttivo_(valore) {
+  if (valore === true || valore === 1) return true;
+  const testo = String(valore === undefined || valore === null ? '' : valore)
+    .trim()
+    .toUpperCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  return ['TRUE', 'VERO', '1', 'SI', 'ATTIVO', 'YES'].indexOf(testo) !== -1;
+}
+
+/** 14.1.11: scrive sul foglio solo "Comune" o "Municipio" (mai testo libero del client). */
+function livelloSicuroFoglio_(valore) {
+  const l = normalizzaLivelloDashboard_(valore);
+  return (l === 'Comune' || l === 'Municipio') ? l : '';
 }
 
 function testoSicuroFoglio_(valore, massimo) {
@@ -227,11 +287,19 @@ function gestisciInvio(body, tipoSuggerito) {
   body = body || {};
   const tipo = normalizzaAzioneInvio(body.tipo || tipoSuggerito || body.action || body.azione);
   if (tipo === 'login') return verificaCodice(body.codice || '', body.telefono || '', true);
+  if (tipo === 'logout') return revocaSessione(body.sessionToken || '');
   if (tipo === 'affluenza') return salvaAffluenza(body);
   if (tipo === 'scrutinio') return salvaScrutinio(body);
   if (tipo === 'storico_invii' || tipo === 'storico') return leggiStoricoInvii(body);
   if (tipo === 'dashboard_login') return loginDashboard_(body.password || '');
-  if (tipo === 'dashboard_affluenza') return leggiDashboardAffluenzaWeb_(body.dashboardToken || body.token || '');
+  if (tipo === 'dashboard_revision') return leggiDashboardRevisionWeb1417_(body.dashboardToken || body.token || '');
+  if (tipo === 'dashboard_quick') return leggiDashboardQuickWeb1417_(body.dashboardToken || body.token || '');
+  if (tipo === 'dashboard_results') return leggiDashboardResultsWeb1417_(body.dashboardToken || body.token || '');
+  // Compatibilità con frontend precedenti: restituisce lo stesso payload completo,
+  // ma costruito dalla vista live 14.1.7 invece di rileggere tutti i fogli.
+  if (tipo === 'dashboard_affluenza') return leggiDashboardCompatWeb1417_(body.dashboardToken || body.token || '');
+  if (tipo === 'dashboard_system_status') return statoSistemaDashboard_(body.dashboardToken || body.token || '');
+  if (tipo === 'dashboard_snapshot') return creaSnapshotDashboard_(body.dashboardToken || body.token || '');
   if (tipo === 'messaggi') {
     const sessione = richiedeSessione(body.sessionToken);
     if (!sessione.ok) return sessione;
@@ -276,6 +344,47 @@ function doGet(e) {
   }
 }
 
+function erroreTransitorioGoogle1419_(err) {
+  const msg = String(err && err.message ? err.message : err || '');
+  return /Too many simultaneous invocations:\s*Spreadsheets/i.test(msg) ||
+    /Service invoked too many times.*Spreadsheets/i.test(msg) ||
+    /Service Spreadsheets failed/i.test(msg);
+}
+
+function gestisciInvioConRetryTransitorio14110_(body) {
+  const tipo = normalizzaAzioneInvio(body && (body.tipo || body.action || body.azione));
+  if (tipo !== 'affluenza' && tipo !== 'scrutinio') return gestisciInvio(body);
+
+  // Ogni retry ricrea lo stesso payload, quindi conserva lo stesso ID Invio.
+  // BUSY e saturazioni temporanee di Google sono trattati come transitori.
+  const originale = JSON.stringify(body || {});
+  const maxTentativi = 4;
+  const pauseMs = [0, 2000, 6000, 14000];
+
+  for (let tentativo = 1; tentativo <= maxTentativi; tentativo++) {
+    try {
+      const copia = JSON.parse(originale);
+      const risposta = gestisciInvio(copia);
+      const busy = risposta && typeof risposta === 'object' && risposta.code === 'BUSY';
+
+      if (busy && tentativo < maxTentativi) {
+        Utilities.sleep(pauseMs[tentativo] + Math.floor(Math.random() * 1500));
+        continue;
+      }
+
+      if (risposta && typeof risposta === 'object' && tentativo > 1) {
+        risposta.serverRetryAttempts = tentativo - 1;
+        if (busy) risposta.serverRetryReason = 'BUSY';
+      }
+      return risposta;
+    } catch (err) {
+      if (!erroreTransitorioGoogle1419_(err) || tentativo >= maxTentativi) throw err;
+      Utilities.sleep(pauseMs[tentativo] + Math.floor(Math.random() * 1500));
+    }
+  }
+  throw new Error('Retry transitorio non completato.');
+}
+
 function doPost(e) {
   const contenuto = e && e.postData ? String(e.postData.contents || '') : '';
   if (!contenuto) {
@@ -304,7 +413,7 @@ function doPost(e) {
       const nested = provaJson(body.payload || body.data);
       if (nested && typeof nested === 'object' && !Array.isArray(nested)) body = nested;
     }
-    return jsonOutput(gestisciInvio(body));
+    return jsonOutput(gestisciInvioConRetryTransitorio14110_(body));
   } catch (err) {
     return jsonOutput(errorePubblicoInterno_('doPost', err));
   }
@@ -364,18 +473,176 @@ function identitaCodiceRiga_(riga, idx) {
 // Durata di una sessione: 20 ore, per coprire apertura seggi, affluenza,
 // scrutinio e invio finale anche il giorno dopo (es. lunedì mattina).
 const DURATA_SESSIONE_MS = 20 * 60 * 60 * 1000;
+// NON rinominare questi namespace: mantengono valide le revoche già registrate dalla 14.1.4.
+const SESSION_REVOKE_PREFIX = 'SESSION_REVOKED_V1414_';
+const SESSION_REVOKE_CACHE_PREFIX = 'SESSION_REVOKE_CACHE_V1414_';
+const SESSION_REVOKE_REVOKED_CACHE_SECONDS = 6 * 60 * 60;
+const SESSION_REVOKE_CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const SESSION_REVOKE_CLEANUP_LAST_KEY = 'SESSION_REVOKE_LAST_CLEANUP_AT';
+
+// 14.1.6: registro autorevole delle NUOVE sessioni.
+// Serve a garantire che un token appena emesso dal login sia riconosciuto
+// immediatamente anche se la validazione HMAC incontra una differenza tra
+// istanze Apps Script. La chiave è l'impronta SHA-256 dell'intero token:
+// un token inventato non può quindi corrispondere a una sessione registrata.
+//
+// IMPORTANTE: questo registro riguarda solo l'autenticazione. Non contiene,
+// modifica o cancella alcun invio elettorale.
+const SESSION_ACTIVE_PREFIX = 'SESSION_ACTIVE_V1416_';
+const SESSION_ACTIVE_CLEANUP_LAST_KEY = 'SESSION_ACTIVE_LAST_CLEANUP_AT';
+const SESSION_ACTIVE_CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+function chiaveSessioneAttiva_(sessionToken) {
+  const impronta = improntaSessione_(sessionToken);
+  return impronta ? SESSION_ACTIVE_PREFIX + impronta : '';
+}
+
+function registraSessioneAttiva_(sessionToken, codice, scadenzaMs, sessionId) {
+  const key = chiaveSessioneAttiva_(sessionToken);
+  const exp = Number(scadenzaMs);
+  const identita = String(codice || '').trim();
+  if (!key || !identita || !Number.isFinite(exp) || exp <= Date.now()) return false;
+
+  const record = JSON.stringify({
+    codice: identita,
+    exp: exp,
+    sessionId: String(sessionId || ''),
+    creato: Date.now()
+  });
+
+  try {
+    const props = PropertiesService.getScriptProperties();
+    props.setProperty(key, record);
+    // Read-back: il login non viene dichiarato riuscito se la sessione non è
+    // effettivamente recuperabile lato server.
+    const salvato = props.getProperty(key);
+    if (!salvato) return false;
+    const parsed = JSON.parse(salvato);
+    return String(parsed.codice || '') === identita &&
+      Number(parsed.exp || 0) === exp;
+  } catch (e) {
+    return false;
+  }
+}
+
+function leggiSessioneAttiva_(sessionToken) {
+  const key = chiaveSessioneAttiva_(sessionToken);
+  if (!key) return { ok: false, code: 'SESSION_NOT_REGISTERED' };
+
+  const props = PropertiesService.getScriptProperties();
+  const raw = props.getProperty(key);
+  if (!raw) return { ok: false, code: 'SESSION_NOT_REGISTERED' };
+
+  try {
+    const record = JSON.parse(raw);
+    const exp = Number(record.exp || 0);
+    const codice = String(record.codice || '').trim();
+    if (!codice || !Number.isFinite(exp) || Date.now() >= exp) {
+      try { props.deleteProperty(key); } catch (e) {}
+      return { ok: false, code: 'SESSION_EXPIRED', error: 'Sessione scaduta: effettua nuovamente l\'accesso.' };
+    }
+    return {
+      ok: true,
+      codice: codice,
+      scadenzaMs: exp,
+      sessionId: String(record.sessionId || ''),
+      source: 'server-registry-v1416'
+    };
+  } catch (e) {
+    try { props.deleteProperty(key); } catch (err) {}
+    return { ok: false, code: 'SESSION_NOT_REGISTERED' };
+  }
+}
+
+function eliminaSessioneAttiva_(sessionToken) {
+  const key = chiaveSessioneAttiva_(sessionToken);
+  if (!key) return;
+  try { PropertiesService.getScriptProperties().deleteProperty(key); } catch (e) {}
+}
+
+function pulisciSessioniAttiveScadute_(forza) {
+  const props = PropertiesService.getScriptProperties();
+  const adesso = Date.now();
+  const ultimo = Number(props.getProperty(SESSION_ACTIVE_CLEANUP_LAST_KEY) || '0');
+  if (!forza && Number.isFinite(ultimo) && adesso - ultimo < SESSION_ACTIVE_CLEANUP_INTERVAL_MS) {
+    return { ok: true, skipped: true, removed: 0 };
+  }
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(800)) return { ok: true, skipped: true, busy: true, removed: 0 };
+
+  try {
+    const all = props.getProperties();
+    let rimossi = 0;
+    Object.keys(all).forEach(function(key) {
+      if (key.indexOf(SESSION_ACTIVE_PREFIX) !== 0) return;
+      try {
+        const r = JSON.parse(all[key]);
+        const exp = Number(r.exp || 0);
+        if (!Number.isFinite(exp) || exp <= adesso) {
+          props.deleteProperty(key);
+          rimossi++;
+        }
+      } catch (e) {
+        props.deleteProperty(key);
+        rimossi++;
+      }
+    });
+    props.setProperty(SESSION_ACTIVE_CLEANUP_LAST_KEY, String(adesso));
+    return { ok: true, removed: rimossi };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function creaSessioneAutenticata_(codice) {
+  const sessione = creaToken(codice);
+
+  // Controllo locale immediato: impedisce di consegnare al frontend un token
+  // già invalido nella stessa esecuzione.
+  const verifica = validaToken(sessione.token);
+  if (!verifica.ok || String(verifica.codice || '') !== String(codice || '').trim()) {
+    throw new Error('Impossibile creare una sessione valida.');
+  }
+
+  if (!registraSessioneAttiva_(
+    sessione.token,
+    verifica.codice,
+    verifica.scadenzaMs,
+    verifica.sessionId
+  )) {
+    throw new Error('Impossibile registrare la sessione sul coordinamento.');
+  }
+
+  const readBack = leggiSessioneAttiva_(sessione.token);
+  if (!readBack.ok || String(readBack.codice || '') !== String(codice || '').trim()) {
+    eliminaSessioneAttiva_(sessione.token);
+    throw new Error('Sessione non disponibile dopo la creazione.');
+  }
+
+  try { pulisciSessioniAttiveScadute_(false); } catch (e) {}
+  return sessione;
+}
 
 function creaToken(codice) {
   const scadenza = Date.now() + DURATA_SESSIONE_MS;
-  const payload = String(codice).trim() + '|' + scadenza;
+  // 14.1.4: ogni login ha un identificatore casuale distinto. In questo modo
+  // il logout revoca soltanto questa sessione e non eventuali altri dispositivi.
+  const sessionId = Utilities.getUuid().replace(/-/g, '');
+  const payload = String(codice).trim() + '|' + scadenza + '|' + sessionId;
   const payloadB64 = Utilities.base64EncodeWebSafe(payload);
   const firma = Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(payloadB64, getTokenSecret_()));
-  return { token: payloadB64 + '.' + firma, scadenza: new Date(scadenza).toISOString() };
+  return {
+    token: payloadB64 + '.' + firma,
+    scadenza: new Date(scadenza).toISOString(),
+    sessionId: sessionId
+  };
 }
 
 function validaToken(token) {
   if (!token || String(token).indexOf('.') === -1) return { ok: false, error: 'Sessione mancante: effettua nuovamente l\'accesso.' };
-  const parti = String(token).split('.');
+  const tokenTesto = String(token);
+  const parti = tokenTesto.split('.');
   if (parti.length !== 2) return { ok: false, error: 'Sessione non valida: effettua nuovamente l\'accesso.' };
   const payloadB64 = parti[0], firma = parti[1];
   const firmaAttesa = Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(payloadB64, getTokenSecret_()));
@@ -386,8 +653,236 @@ function validaToken(token) {
   const parts = payload.split('|');
   const codice = parts[0];
   const scadenza = Number(parts[1]);
+  // Compatibilità con i token 14.1.3 già emessi (payload codice|scadenza):
+  // anche quelli possono essere revocati usando l'impronta dell'intero token.
+  const sessionId = String(parts[2] || '').trim();
   if (!codice || !scadenza || Date.now() > scadenza) return { ok: false, error: 'Sessione scaduta: effettua nuovamente l\'accesso.' };
-  return { ok: true, codice: codice };
+  return { ok: true, codice: codice, scadenzaMs: scadenza, sessionId: sessionId };
+}
+
+function improntaSessione_(sessionToken) {
+  const token = String(sessionToken || '');
+  if (!token) return '';
+  const digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    token,
+    Utilities.Charset.UTF_8
+  );
+  return Utilities.base64EncodeWebSafe(digest).replace(/=+$/, '');
+}
+
+function chiaveRevocaSessione_(sessionToken) {
+  const impronta = improntaSessione_(sessionToken);
+  return impronta ? SESSION_REVOKE_PREFIX + impronta : '';
+}
+
+function chiaveCacheRevocaSessione_(sessionToken) {
+  const impronta = improntaSessione_(sessionToken);
+  return impronta ? SESSION_REVOKE_CACHE_PREFIX + impronta : '';
+}
+
+function revocaPersistitaAttiva_(valore, adesso) {
+  const scadenza = Number(valore);
+  return Number.isFinite(scadenza) && scadenza > Number(adesso || Date.now());
+}
+
+function sessioneRevocata_(sessionToken) {
+  const propKey = chiaveRevocaSessione_(sessionToken);
+  const cacheKey = chiaveCacheRevocaSessione_(sessionToken);
+  if (!propKey || !cacheKey) return false;
+
+  // 14.1.5 SECURITY HOTFIX:
+  // una cache positiva "R" può accelerare il rifiuto, ma una cache negativa
+  // non è MAI autorevole. CacheService può essere distribuita e una vecchia
+  // copia "A" può sopravvivere temporaneamente su un'altra istanza.
+  //
+  // Perciò, se non vediamo "R", leggiamo SEMPRE la revoca persistente.
+  // La sicurezza dipende da Script Properties; la cache serve solo ad
+  // accelerare il caso già revocato.
+  const cache = CacheService.getScriptCache();
+  const cached = cache.get(cacheKey);
+  if (cached === 'R') return true;
+
+  const props = PropertiesService.getScriptProperties();
+  const valore = props.getProperty(propKey);
+  const adesso = Date.now();
+
+  if (revocaPersistitaAttiva_(valore, adesso)) {
+    try { cache.put(cacheKey, 'R', SESSION_REVOKE_REVOKED_CACHE_SECONDS); } catch (e) {}
+    return true;
+  }
+
+  // Se esiste una proprietà scaduta, la eliminiamo opportunisticamente.
+  if (valore) {
+    try { props.deleteProperty(propKey); } catch (e) {}
+  }
+
+  // Compatibilità con eventuali vecchie cache 14.1.4 "A": le ignoriamo e
+  // proviamo a rimuoverle, ma il risultato della remove non influenza mai
+  // la decisione di sicurezza.
+  if (cached === 'A') {
+    try { cache.remove(cacheKey); } catch (e) {}
+  }
+  return false;
+}
+
+function registraRevocaSessione_(sessionToken, scadenzaMs) {
+  const propKey = chiaveRevocaSessione_(sessionToken);
+  const cacheKey = chiaveCacheRevocaSessione_(sessionToken);
+  const scadenza = Number(scadenzaMs);
+  if (!propKey || !cacheKey || !Number.isFinite(scadenza) || scadenza <= Date.now()) return false;
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(1500)) return false;
+  try {
+    const cache = CacheService.getScriptCache();
+
+    // 14.1.5: la revoca persistente è l'unica fonte autorevole.
+    // La remove dell'eventuale vecchia "A" è solo best-effort: anche se una
+    // cache distribuita conserva "A", sessioneRevocata_ la ignora.
+    try { cache.remove(cacheKey); } catch (e) {}
+
+    // Persistenza prima, cache positiva R dopo.
+    PropertiesService.getScriptProperties().setProperty(propKey, String(scadenza));
+    try { cache.put(cacheKey, 'R', SESSION_REVOKE_REVOKED_CACHE_SECONDS); } catch (e) {}
+    return true;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function eliminaRevocaSessione_(sessionToken) {
+  const propKey = chiaveRevocaSessione_(sessionToken);
+  const cacheKey = chiaveCacheRevocaSessione_(sessionToken);
+  if (!propKey) return;
+  try { PropertiesService.getScriptProperties().deleteProperty(propKey); } catch (e) {}
+  if (cacheKey) {
+    try { CacheService.getScriptCache().remove(cacheKey); } catch (e) {}
+  }
+}
+
+function pulisciRevocheSessioniScadute_(forza) {
+  const props = PropertiesService.getScriptProperties();
+  const adesso = Date.now();
+  const ultimo = Number(props.getProperty(SESSION_REVOKE_CLEANUP_LAST_KEY) || '0');
+  if (!forza && Number.isFinite(ultimo) && adesso - ultimo < SESSION_REVOKE_CLEANUP_INTERVAL_MS) {
+    return { ok: true, skipped: true, removed: 0 };
+  }
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(800)) return { ok: true, skipped: true, busy: true, removed: 0 };
+  try {
+    const tutti = props.getProperties();
+    let rimossi = 0;
+    Object.keys(tutti).forEach(function(key) {
+      if (key.indexOf(SESSION_REVOKE_PREFIX) !== 0) return;
+      const exp = Number(tutti[key]);
+      if (!Number.isFinite(exp) || exp <= adesso) {
+        props.deleteProperty(key);
+        const fingerprint = key.slice(SESSION_REVOKE_PREFIX.length);
+        if (fingerprint) {
+          try { CacheService.getScriptCache().remove(SESSION_REVOKE_CACHE_PREFIX + fingerprint); } catch (e) {}
+        }
+        rimossi++;
+      }
+    });
+    props.setProperty(SESSION_REVOKE_CLEANUP_LAST_KEY, String(adesso));
+    return { ok: true, removed: rimossi };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function revocaSessione(sessionToken) {
+  const token = String(sessionToken || '').trim();
+  if (!token) {
+    return { ok: false, error: 'Sessione mancante: effettua nuovamente l\'accesso.', code: 'SESSION_INVALID' };
+  }
+
+  if (sessioneRevocata_(token)) {
+    eliminaSessioneAttiva_(token);
+    return {
+      ok: true,
+      code: 'SESSION_REVOKED',
+      revoked: true,
+      alreadyRevoked: true,
+      versioneBackend: CODICE_BACKEND_VERSIONE
+    };
+  }
+
+  // Per le sessioni 14.1.6 il registro server-side è autorevole.
+  // Per i token precedenti resta la validazione HMAC legacy.
+  let esito = leggiSessioneAttiva_(token);
+  if (!esito.ok) esito = validaToken(token);
+  if (!esito.ok) return { ok: false, error: esito.error || 'Sessione non valida: effettua nuovamente l\'accesso.', code: 'SESSION_INVALID' };
+
+  if (!registraRevocaSessione_(token, esito.scadenzaMs)) {
+    return {
+      ok: false,
+      code: 'SESSION_REVOKE_FAILED',
+      error: 'Impossibile chiudere la sessione in sicurezza. Riprova.'
+    };
+  }
+
+  // La revoca persistente viene salvata prima della rimozione dal registro.
+  // Anche se la delete fallisse, sessioneRevocata_ bloccherebbe comunque il token.
+  eliminaSessioneAttiva_(token);
+
+  try { pulisciRevocheSessioniScadute_(false); } catch (e) {}
+  try { pulisciSessioniAttiveScadute_(false); } catch (e) {}
+
+  return {
+    ok: true,
+    code: 'SESSION_REVOKED',
+    revoked: true,
+    versioneBackend: CODICE_BACKEND_VERSIONE
+  };
+}
+
+function verificaRevocaSessione1415() {
+  const tokenTest = creaToken('SELFTEST-' + Utilities.getUuid().replace(/-/g, ''));
+  const validazione = validaToken(tokenTest.token);
+  const propKey = chiaveRevocaSessione_(tokenTest.token);
+  const cacheKey = chiaveCacheRevocaSessione_(tokenTest.token);
+  const props = PropertiesService.getScriptProperties();
+  const cache = CacheService.getScriptCache();
+
+  let risultato;
+  try {
+    eliminaRevocaSessione_(tokenTest.token);
+    const prima = sessioneRevocata_(tokenTest.token);
+
+    // Regressione 14.1.5: simula esattamente il difetto osservato con ZAP.
+    // Una vecchia cache "A" non deve poter scavalcare una revoca persistita.
+    try { cache.put(cacheKey, 'A', 60 * 60); } catch (e) {}
+    props.setProperty(propKey, String(validazione.scadenzaMs));
+    const cacheNegativaNonAutorevole = sessioneRevocata_(tokenTest.token);
+
+    // Riparte pulito e verifica anche il normale endpoint di revoca.
+    eliminaRevocaSessione_(tokenTest.token);
+    const revoca = revocaSessione(tokenTest.token);
+    const dopo = sessioneRevocata_(tokenTest.token);
+
+    risultato = {
+      ok: prima === false &&
+          cacheNegativaNonAutorevole === true &&
+          revoca.ok === true &&
+          dopo === true,
+      prima: prima,
+      cacheNegativaNonAutorevole: cacheNegativaNonAutorevole,
+      revocaOk: !!revoca.ok,
+      dopo: dopo,
+      versioneBackend: CODICE_BACKEND_VERSIONE
+    };
+  } finally {
+    eliminaRevocaSessione_(tokenTest.token);
+  }
+  return risultato;
+}
+
+// Alias mantenuto per compatibilità con checklist/script precedenti.
+function verificaRevocaSessione1414() {
+  return verificaRevocaSessione1415();
 }
 
 /** Da usare in cima a ogni azione che richiede un accesso già effettuato. */
@@ -407,13 +902,7 @@ function identitaSessioneAttiva_(codiceIdentita) {
     const r = valori[i];
     if (identitaCodiceRiga_(r, idx) !== codice) continue;
     const attivo = valoreColonna(r, idx, ['Attivo']);
-    const attivoNorm = String(attivo).trim().toUpperCase();
-    if (attivo === true ||
-        attivoNorm === 'TRUE' ||
-        attivoNorm === 'VERO' ||
-        attivoNorm === '1') {
-      return true;
-    }
+    if (valoreAttivo_(attivo)) return true;
   }
   return false;
 }
@@ -447,19 +936,50 @@ function verificaCoerenzaStatoRappresentanti1375() {
 }
 
 function richiedeSessione(sessionToken) {
-  const esito = validaToken(sessionToken);
-  if (!esito.ok) return { ok: false, error: esito.error, code: 'SESSION_INVALID' };
+  const token = String(sessionToken || '').trim();
+  if (!token) {
+    return {
+      ok: false,
+      error: 'Sessione mancante: effettua nuovamente l\'accesso.',
+      code: 'SESSION_INVALID'
+    };
+  }
 
-  // Revoca immediata: un rappresentante disattivato, eliminato o ruotato
-  // non può continuare a usare un token emesso in precedenza, nemmeno per
-  // storico e messaggi.
+  // La revoca persistente resta il primo controllo.
+  if (sessioneRevocata_(token)) {
+    eliminaSessioneAttiva_(token);
+    return {
+      ok: false,
+      code: 'SESSION_REVOKED',
+      error: 'Sessione chiusa. Effettua nuovamente l’accesso.'
+    };
+  }
+
+  // 14.1.6: per una sessione appena creata usiamo prima il registro
+  // server-side. In questo modo login -> storico rimane stabile tra istanze
+  // Apps Script differenti. I token legacy continuano a funzionare tramite HMAC.
+  let esito = leggiSessioneAttiva_(token);
+  if (!esito.ok) {
+    esito = validaToken(token);
+    if (!esito.ok) {
+      return {
+        ok: false,
+        error: esito.error || 'Sessione non valida: effettua nuovamente l\'accesso.',
+        code: 'SESSION_INVALID'
+      };
+    }
+  }
+
+  // Revoca immediata per rappresentante disattivato/eliminato/ruotato.
   if (!identitaSessioneAttiva_(esito.codice)) {
+    eliminaSessioneAttiva_(token);
     return {
       ok: false,
       code: 'SESSION_REVOKED',
       error: 'Sessione non più autorizzata. Effettua nuovamente l’accesso.'
     };
   }
+
   return esito;
 }
 
@@ -496,74 +1016,214 @@ function normalizzaSezione_(valore) {
   return testo.toUpperCase();
 }
 
+function revisioneRappresentanti_() {
+  return String(PropertiesService.getScriptProperties().getProperty('RAPPRESENTANTI_REVISION') || '0');
+}
+
+function prefissoBucketLogin_(codiceHash) {
+  const h = String(codiceHash || '');
+  return h ? h.charAt(0) : '_';
+}
+
+function chiaveCacheLoginBucket_(revisione, prefisso) {
+  return 'rapp_login_1416_' +
+    String(revisione || '0').replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 40) + '_' +
+    String(prefisso || '_').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 4);
+}
+
+function invalidaCacheRappresentanti_() {
+  const props = PropertiesService.getScriptProperties();
+  const precedente = Number(props.getProperty('RAPPRESENTANTI_REVISION') || '0');
+  const revisione = Number.isFinite(precedente) ? precedente + 1 : Date.now();
+  props.setProperty('RAPPRESENTANTI_REVISION', String(revisione));
+  props.deleteProperty('LOGIN_CACHE_LAST_WARM_AT');
+  props.deleteProperty('LOGIN_CACHE_WARM_REVISION');
+  props.deleteProperty('LOGIN_CACHE_BUCKETS');
+  props.deleteProperty('LOGIN_CACHE_IDENTITY_COUNT');
+  return String(revisione);
+}
+
+function recordLoginCompatto_(r, idx) {
+  return {
+    n: String(valoreColonna(r, idx, ['Nome e Cognome', 'Nome', 'Rappresentante']) || '').trim(),
+    t: normalizzaTelefono(valoreColonna(r, idx, ['Telefono', 'Cellulare'])),
+    m: normalizzaMunicipioStorico_(valoreColonna(r, idx, ['Municipio'])),
+    s: String(valoreColonna(r, idx, ['Sezione']) || '').trim(),
+    a: valoreAttivo_(valoreColonna(r, idx, ['Attivo']))
+  };
+}
+
+function costruisciBucketLoginDaFoglio_(prefisso, revisione) {
+  const sh = getDatabaseSpreadsheet_().getSheetByName(FOGLI.RAPPRESENTANTI);
+  if (!sh || sh.getLastRow() < 2) return {};
+  const valori = sh.getDataRange().getValues();
+  const idx = mappaIntestazioni(valori[0]);
+  const bucket = {};
+  for (let i = 1; i < valori.length; i++) {
+    const identita = identitaCodiceRiga_(valori[i], idx);
+    if (!identita || prefissoBucketLogin_(identita) !== prefisso) continue;
+    if (!bucket[identita]) bucket[identita] = [];
+    bucket[identita].push(recordLoginCompatto_(valori[i], idx));
+  }
+  try {
+    CacheService.getScriptCache().put(
+      chiaveCacheLoginBucket_(revisione, prefisso),
+      JSON.stringify(bucket),
+      RAPPRESENTANTI_LOGIN_CACHE_SECONDS
+    );
+  } catch (e) {}
+  return bucket;
+}
+
+/**
+ * Restituisce le assegnazioni di una singola identità. Il cache è suddiviso
+ * in massimo 64 bucket (primo carattere dell'HMAC): evita il limite dimensionale
+ * di una singola voce CacheService e mantiene il login O(1) quando caldo.
+ * La sicurezza non dipende dalla cache: revoca sessione e scritture rileggono
+ * comunque l'anagrafica ufficiale.
+ */
+function assegnazioniLoginRappresentante_(codiceHash) {
+  const props = PropertiesService.getScriptProperties();
+  const revisione = revisioneRappresentanti_();
+  const prefisso = prefissoBucketLogin_(codiceHash);
+  const warmRevision = String(props.getProperty('LOGIN_CACHE_WARM_REVISION') || '');
+
+  // Prima richiesta dopo deploy/invalida: costruisce tutti i bucket una volta.
+  if (warmRevision !== revisione) {
+    try { riscaldaCacheLogin_(); } catch (e) {}
+  }
+
+  const cache = CacheService.getScriptCache();
+  const key = chiaveCacheLoginBucket_(revisione, prefisso);
+  const cached = cache.get(key);
+  if (cached) {
+    try {
+      const bucket = JSON.parse(cached);
+      return (bucket && bucket[codiceHash]) || [];
+    } catch (e) {}
+  }
+
+  // Cache best-effort: se Google l'ha espulsa, ricostruisce solo quel bucket.
+  const bucket = costruisciBucketLoginDaFoglio_(prefisso, revisione);
+  return (bucket && bucket[codiceHash]) || [];
+}
+
+function riscaldaCacheLogin_() {
+  const iniziato = Date.now();
+  const props = PropertiesService.getScriptProperties();
+  const revisione = revisioneRappresentanti_();
+  const sh = getDatabaseSpreadsheet_().getSheetByName(FOGLI.RAPPRESENTANTI);
+  if (!sh || sh.getLastRow() < 2) {
+    props.setProperty('LOGIN_CACHE_LAST_WARM_AT', new Date().toISOString());
+    props.setProperty('LOGIN_CACHE_WARM_REVISION', revisione);
+    props.setProperty('LOGIN_CACHE_BUCKETS', '');
+    props.setProperty('LOGIN_CACHE_IDENTITY_COUNT', '0');
+    return { ok: true, righeIndicizzate: 0, identitaIndicizzate: 0, bucket: 0, durataMs: Date.now()-iniziato, versioneBackend: CODICE_BACKEND_VERSIONE };
+  }
+
+  const valori = sh.getDataRange().getValues();
+  const idx = mappaIntestazioni(valori[0]);
+  const buckets = {};
+  const identitaViste = {};
+
+  for (let i = 1; i < valori.length; i++) {
+    const identita = identitaCodiceRiga_(valori[i], idx);
+    if (!identita) continue;
+    const prefisso = prefissoBucketLogin_(identita);
+    if (!buckets[prefisso]) buckets[prefisso] = {};
+    if (!buckets[prefisso][identita]) buckets[prefisso][identita] = [];
+    buckets[prefisso][identita].push(recordLoginCompatto_(valori[i], idx));
+    identitaViste[identita] = true;
+  }
+
+  const cache = CacheService.getScriptCache();
+  const prefissi = Object.keys(buckets).sort();
+  prefissi.forEach(function(prefisso) {
+    try {
+      cache.put(
+        chiaveCacheLoginBucket_(revisione, prefisso),
+        JSON.stringify(buckets[prefisso]),
+        RAPPRESENTANTI_LOGIN_CACHE_SECONDS
+      );
+    } catch (e) {}
+  });
+
+  props.setProperty('LOGIN_CACHE_LAST_WARM_AT', new Date().toISOString());
+  props.setProperty('LOGIN_CACHE_WARM_REVISION', revisione);
+  props.setProperty('LOGIN_CACHE_BUCKETS', prefissi.join(','));
+  props.setProperty('LOGIN_CACHE_IDENTITY_COUNT', String(Object.keys(identitaViste).length));
+
+  return {
+    ok: true,
+    righeIndicizzate: Math.max(0, valori.length - 1),
+    identitaIndicizzate: Object.keys(identitaViste).length,
+    bucket: prefissi.length,
+    durataMs: Date.now() - iniziato,
+    versioneBackend: CODICE_BACKEND_VERSIONE
+  };
+}
+
+/** Invalida immediatamente la cache se il coordinamento modifica le anagrafiche. */
+function onEdit(e) {
+  try {
+    const range = e && e.range;
+    const sh = range && range.getSheet ? range.getSheet() : null;
+    if (!sh) return;
+
+    const nome = sh.getName();
+    if (nome === FOGLI.RAPPRESENTANTI) {
+      invalidaCacheRappresentanti_();
+      marcaDashboardLiveSporca1417_(false);
+      incrementaRevisioniDashboard1417_(false);
+      return;
+    }
+
+    if (nome === FOGLI.AFFLUENZA) {
+      marcaDashboardLiveSporca1417_(false);
+      incrementaRevisioniDashboard1417_(false);
+      return;
+    }
+
+    if (nome === FOGLI.SCRUTINIO || nome === FOGLI.VOTI_LISTE) {
+      marcaDashboardLiveSporca1417_(true);
+      incrementaRevisioniDashboard1417_(true);
+    }
+  } catch (err) {
+    // Un errore del trigger semplice non deve mai interferire con l'editing del foglio.
+  }
+}
+
 function verificaCodice(codice, telefono, richiediTelefono) {
   if (!codice) return { ok: false, error: 'Codice non fornito' };
 
-  // Rate limit combinato: per credenziale + globale. In Apps Script non è
-  // disponibile in modo affidabile l'IP del client, quindi il limite globale
-  // impedisce di aggirare il controllo cambiando codice ad ogni richiesta.
-  const chiaveCredenziale = hashCodiceAccesso_(codice).slice(0, 24);
-  const limiteAccesso = controlloRateLimitLogin_(chiaveCredenziale);
-  if (!limiteAccesso.ok) return limiteAccesso;
-
-  const ss = getDatabaseSpreadsheet_();
-  const sh = ss.getSheetByName(FOGLI.RAPPRESENTANTI);
-  if (!sh) return { ok: false, error: 'Foglio rappresentanti non trovato' };
-  const rows = sh.getDataRange().getValues();
-  const idx = mappaIntestazioni(rows[0]);
-  const sezioni = [];
-  let nome = '';
-  let telefonoRegistrato = '';
-  let disattivato = false;
-  let codiceTrovato = false;
-  let telefonoErrato = false;
-  let telefonoCorrispondente = false;
   const telefonoNormalizzato = normalizzaTelefono(telefono);
-  const codiceHash = hashCodiceAccesso_(codice);
   if (richiediTelefono && telefonoNormalizzato.length < 8) {
     return { ok: false, code: 'PHONE_REQUIRED', error: 'Numero di telefono non valido.' };
   }
 
-  for (let i = 1; i < rows.length; i++) {
-    const r = rows[i];
-    const cod = valoreColonna(r, idx, ['Codice']);
-    const nomeCella = valoreColonna(r, idx, ['Nome e Cognome', 'Nome', 'Rappresentante']);
-    const telefonoCella = valoreColonna(r, idx, ['Telefono', 'Cellulare']);
-    const municipio = valoreColonna(r, idx, ['Municipio']);
-    const sezione = valoreColonna(r, idx, ['Sezione']);
-    const attivo = valoreColonna(r, idx, ['Attivo']);
-    if (!cod && !valoreColonna(r, idx, ['Codice Hash'])) continue;
-    if (identitaCodiceRiga_(r, idx) !== codiceHash) continue;
-    codiceTrovato = true;
+  // L'HMAC viene calcolato una sola volta. Il lookup delle assegnazioni avviene
+  // sull'indice server-side già caldo anziché rileggere tutto il foglio a ogni login.
+  const codiceHash = hashCodiceAccesso_(codice);
+  const chiaveCredenziale = codiceHash.slice(0, 24);
+  const limiteAccesso = controlloRateLimitLogin_(chiaveCredenziale);
+  if (!limiteAccesso.ok) return limiteAccesso;
 
-    const isAttivo = attivo === true || String(attivo).toUpperCase() === 'TRUE' || String(attivo).toUpperCase() === 'VERO';
-    if (!isAttivo) { disattivato = true; continue; }
+  const righeIdentita = assegnazioniLoginRappresentante_(codiceHash);
+  const sezioni = [];
+  let nome = '';
+  let telefonoRegistrato = '';
+  let telefonoCorrispondente = false;
+  const codiceTrovato = righeIdentita.length > 0;
 
-    const telefonoRiga = normalizzaTelefono(telefonoCella);
-
-    // In produzione il telefono registrato è un secondo fattore di conoscenza
-    // obbligatorio insieme al codice personale. Una riga attiva senza telefono
-    // non può autenticarsi finché il coordinamento non completa l'anagrafica.
-    if (richiediTelefono && !telefonoRiga) {
-      telefonoErrato = true;
-      continue;
-    }
-    if (richiediTelefono && !telefoniCorrispondono(telefonoRiga, telefonoNormalizzato)) {
-      telefonoErrato = true;
-      continue;
-    }
-    if (!richiediTelefono || telefoniCorrispondono(telefonoRiga, telefonoNormalizzato)) {
-      telefonoCorrispondente = true;
-    }
-
-    if (!nome) nome = String(nomeCella).trim();
+  for (let i = 0; i < righeIdentita.length; i++) {
+    const r = righeIdentita[i] || {};
+    if (!r.a) continue;
+    const telefonoRiga = normalizzaTelefono(r.t);
+    if (richiediTelefono && (!telefonoRiga || !telefoniCorrispondono(telefonoRiga, telefonoNormalizzato))) continue;
+    telefonoCorrispondente = true;
+    if (!nome) nome = String(r.n || '').trim();
     if (!telefonoRegistrato) telefonoRegistrato = telefonoRiga;
-    if (municipio && sezione) {
-      sezioni.push({
-        municipio: String(Math.round(Number(municipio))).padStart(2, '0'),
-        sezione: String(sezione).trim(),
-      });
-    }
+    if (r.m && r.s) sezioni.push({ municipio: String(r.m).padStart(2, '0'), sezione: String(r.s).trim() });
   }
 
   if (richiediTelefono && codiceTrovato && !telefonoCorrispondente) {
@@ -577,22 +1237,29 @@ function verificaCodice(codice, telefono, richiediTelefono) {
     const bloccoGlobale = limitaLoginDopoCredenzialiErrate_(limiteAccesso);
     if (bloccoGlobale) return bloccoGlobale;
     registraLoginFallito_(chiaveCredenziale);
-    // Risposta uniforme: non rivela se il codice esiste, è disattivato, manca
-    // il telefono registrato o il numero fornito non corrisponde.
     return { ok: false, code: 'INVALID_CREDENTIALS', error: 'Codice o telefono non validi.' };
   }
 
   resetLoginCredenziale_(chiaveCredenziale);
-  const sessione = creaToken(codiceHash);
+  const sessione = creaSessioneAutenticata_(codiceHash);
   const dataRevision = PropertiesService.getScriptProperties().getProperty('DATA_REVISION') || '';
-  return { ok: true, nome: nome, telefono: telefonoRegistrato || telefonoNormalizzato, sezioni: sezioni, sessionToken: sessione.token, sessionExpiresAt: sessione.scadenza, dataRevision: dataRevision };
+  return {
+    ok: true,
+    nome: nome,
+    telefono: telefonoRegistrato || telefonoNormalizzato,
+    sezioni: sezioni,
+    sessionToken: sessione.token,
+    sessionExpiresAt: sessione.scadenza,
+    dataRevision: dataRevision,
+    loginPath: 'bucket-cache-session-registry-v1416'
+  };
 }
 
 function buildConfig() {
   const cache = CacheService.getScriptCache();
   const props = PropertiesService.getScriptProperties();
   const revision = props.getProperty('CONFIG_REVISION') || props.getProperty('DATA_REVISION') || '0';
-  const cacheKey = 'config_v1407_' + String(revision).replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 40);
+  const cacheKey = 'config_v1416_' + String(revision).replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 40);
   const cached = cache.get(cacheKey);
   if (cached) {
     try { return JSON.parse(cached); } catch (e) {}
@@ -651,7 +1318,7 @@ function buildConfigFresh_() {
       municipi.push({
         m: String(municipio).trim().padStart(2, '0'),
         nome: nome || '',
-        attivo: attivo === true || String(attivo).toUpperCase() === 'TRUE' || String(attivo).toUpperCase() === 'VERO',
+        attivo: valoreAttivo_(attivo),
       });
     }
   }
@@ -806,8 +1473,7 @@ function sezioniAutorizzateDaCodice_(codice) {
     const r = righe[i];
     if (identitaCodiceRiga_(r, idx) !== codiceCercato) continue;
     const attivo = valoreColonna(r, idx, ['Attivo']);
-    const isAttivo = attivo === true || ['TRUE', 'VERO', '1'].indexOf(String(attivo).trim().toUpperCase()) !== -1;
-    if (!isAttivo) continue;
+    if (!valoreAttivo_(attivo)) continue;
     const municipio = normalizzaMunicipioStorico_(valoreColonna(r, idx, ['Municipio']));
     const sezione = String(valoreColonna(r, idx, ['Sezione']) || '').trim();
     const key = chiaveSezioneStorico_(municipio, sezione);
@@ -1113,12 +1779,33 @@ function datiRappresentanteDaCodice_(codice, municipioRichiesto, sezioneRichiest
     trovato: false
   };
   if (!risultato.codice) return risultato;
+
   const municipioTarget = normalizzaMunicipioStorico_(municipioRichiesto);
   const sezioneTarget = normalizzaSezione_(sezioneRichiesta);
-  // In produzione municipio e sezione devono sempre essere espliciti: un'identità
-  // può presidiare più sezioni e non deve mai essere attribuita alla prima riga per errore.
   if (!municipioTarget || !sezioneTarget) return risultato;
 
+  // 14.1.9: percorso caldo cache-first. La cache è legata alla revisione
+  // RAPPRESENTANTI_REVISION e viene invalidata a ogni modifica supportata.
+  try {
+    const assegnazioni = assegnazioniLoginRappresentante_(risultato.codice) || [];
+    for (let i = 0; i < assegnazioni.length; i++) {
+      const a = assegnazioni[i] || {};
+      const municipioRiga = normalizzaMunicipioStorico_(a.m);
+      const sezioneRiga = normalizzaSezione_(a.s);
+      if (municipioRiga !== municipioTarget || sezioneRiga !== sezioneTarget) continue;
+      risultato.nome = String(a.n || '').trim();
+      risultato.telefono = normalizzaTelefono(a.t);
+      risultato.municipio = municipioRiga;
+      risultato.sezione = String(a.s || '').trim();
+      risultato.attivo = !!a.a;
+      risultato.trovato = true;
+      return risultato;
+    }
+  } catch (e) {
+    // Cache best-effort: in caso di problema si usa la fonte ufficiale.
+  }
+
+  // Fallback autorevole.
   const sh = getDatabaseSpreadsheet_().getSheetByName(FOGLI.RAPPRESENTANTI);
   if (!sh || sh.getLastRow() < 2) return risultato;
   const righe = sh.getDataRange().getValues();
@@ -1129,14 +1816,12 @@ function datiRappresentanteDaCodice_(codice, municipioRichiesto, sezioneRichiest
     if (identitaCodiceRiga_(r, idx) !== risultato.codice) continue;
     const municipioRiga = normalizzaMunicipioStorico_(valoreColonna(r, idx, ['Municipio']));
     const sezioneRiga = normalizzaSezione_(valoreColonna(r, idx, ['Sezione']));
-    if (municipioTarget && municipioRiga !== municipioTarget) continue;
-    if (sezioneTarget && sezioneRiga !== sezioneTarget) continue;
+    if (municipioRiga !== municipioTarget || sezioneRiga !== sezioneTarget) continue;
     risultato.nome = String(valoreColonna(r, idx, ['Nome e Cognome', 'Nome', 'Rappresentante']) || '').trim();
     risultato.telefono = normalizzaTelefono(valoreColonna(r, idx, ['Telefono', 'Cellulare']));
     risultato.municipio = municipioRiga;
     risultato.sezione = String(valoreColonna(r, idx, ['Sezione']) || '').trim();
-    const attivo = valoreColonna(r, idx, ['Attivo']);
-    risultato.attivo = attivo === true || String(attivo).trim().toUpperCase() === 'TRUE' || String(attivo).trim() === '1';
+    risultato.attivo = valoreAttivo_(valoreColonna(r, idx, ['Attivo']));
     risultato.trovato = true;
     break;
   }
@@ -1174,6 +1859,177 @@ function recuperaElettoriSezione_(municipio, sezione) {
   return '';
 }
 
+
+function chiaveGuardiaSicura1418_(raw) {
+  return String(raw || '').trim().replace(/[^A-Za-z0-9_.:-]/g, '_').slice(0, 180);
+}
+
+function chiaveGuardiaAffluenza1418_(municipio, sezione, giorno, orario) {
+  return ACTIVE_AFF_GUARD_PREFIX_1418 + chiaveGuardiaSicura1418_(
+    normalizzaMunicipioStorico_(municipio) + '|' +
+    normalizzaSezione_(sezione) + '|' +
+    chiaveSlotAffluenza_(giorno, orario)
+  );
+}
+
+function chiaveGuardiaScrutinio1418_(municipio, sezione) {
+  return ACTIVE_SCR_GUARD_PREFIX_1418 + chiaveGuardiaSicura1418_(
+    normalizzaMunicipioStorico_(municipio) + '|' + normalizzaSezione_(sezione)
+  );
+}
+
+function guardieAttivePronte1418_() {
+  return PropertiesService.getScriptProperties().getProperty(ACTIVE_GUARDS_READY_KEY_1418) === 'true';
+}
+
+function leggiGuardiaAffluenza1418_(body) {
+  if (!guardieAttivePronte1418_()) return null;
+  const key = chiaveGuardiaAffluenza1418_(
+    body && body.municipio, body && body.sezione, body && body.giorno, body && body.orario
+  );
+  return PropertiesService.getScriptProperties().getProperty(key) ? 1 : 0;
+}
+
+function leggiGuardiaScrutinio1418_(body) {
+  if (!guardieAttivePronte1418_()) return null;
+  const key = chiaveGuardiaScrutinio1418_(body && body.municipio, body && body.sezione);
+  const raw = PropertiesService.getScriptProperties().getProperty(key);
+  if (!raw) return 0;
+  try {
+    const parsed = JSON.parse(raw);
+    return Math.max(0, Number(parsed.count || 1) || 1);
+  } catch (e) {
+    return 1;
+  }
+}
+
+function scriviGuardiaAffluenza1418_(body, idInvio) {
+  const key = chiaveGuardiaAffluenza1418_(
+    body && body.municipio, body && body.sezione, body && body.giorno, body && body.orario
+  );
+  PropertiesService.getScriptProperties().setProperty(key, JSON.stringify({
+    id: String(idInvio || ''),
+    at: Date.now()
+  }));
+}
+
+function scriviGuardiaScrutinio1418_(body, idInvio, count) {
+  const key = chiaveGuardiaScrutinio1418_(body && body.municipio, body && body.sezione);
+  PropertiesService.getScriptProperties().setProperty(key, JSON.stringify({
+    id: String(idInvio || ''),
+    count: Math.max(1, Number(count || 1)),
+    at: Date.now()
+  }));
+}
+
+function ricostruisciGuardieAttive1418_() {
+  const iniziato = Date.now();
+  const props = PropertiesService.getScriptProperties();
+  const all = props.getProperties();
+
+  Object.keys(all).forEach(function(key) {
+    if (key.indexOf(ACTIVE_AFF_GUARD_PREFIX_1418) === 0 ||
+        key.indexOf(ACTIVE_SCR_GUARD_PREFIX_1418) === 0) {
+      props.deleteProperty(key);
+    }
+  });
+
+  let affluenze = 0;
+  let scrutini = 0;
+  const ss = getDatabaseSpreadsheet_();
+
+  const shAff = ss.getSheetByName(FOGLI.AFFLUENZA);
+  if (shAff && shAff.getLastRow() >= 2) {
+    const vals = shAff.getDataRange().getValues();
+    const idx = mappaIntestazioni(vals[0]);
+    const sostituiti = sostituitiDashboard1417_(vals, idx);
+    for (let i = 1; i < vals.length; i++) {
+      const r = vals[i];
+      if (!rigaAttivaDashboard1417_(r, idx, sostituiti)) continue;
+      const key = chiaveGuardiaAffluenza1418_(
+        valoreColonna(r, idx, ['Municipio']),
+        valoreColonna(r, idx, ['Sezione']),
+        valoreColonna(r, idx, ['Giorno']),
+        valoreColonna(r, idx, ['Orario'])
+      );
+      props.setProperty(key, JSON.stringify({
+        id: String(valoreColonna(r, idx, ['ID Invio']) || ''),
+        at: Date.now()
+      }));
+      affluenze++;
+    }
+  }
+
+  const shScr = ss.getSheetByName(FOGLI.SCRUTINIO);
+  if (shScr && shScr.getLastRow() >= 2) {
+    const vals = shScr.getDataRange().getValues();
+    const idx = mappaIntestazioni(vals[0]);
+    const sostituiti = sostituitiDashboard1417_(vals, idx);
+    const counts = {};
+    const ids = {};
+    for (let i = 1; i < vals.length; i++) {
+      const r = vals[i];
+      if (!rigaAttivaDashboard1417_(r, idx, sostituiti)) continue;
+      const k = chiaveGuardiaScrutinio1418_(
+        valoreColonna(r, idx, ['Municipio']),
+        valoreColonna(r, idx, ['Sezione'])
+      );
+      counts[k] = (counts[k] || 0) + 1;
+      ids[k] = String(valoreColonna(r, idx, ['ID Invio']) || '');
+      scrutini++;
+    }
+    Object.keys(counts).forEach(function(k) {
+      props.setProperty(k, JSON.stringify({
+        id: ids[k] || '',
+        count: counts[k],
+        at: Date.now()
+      }));
+    });
+  }
+
+  props.setProperty(ACTIVE_GUARDS_READY_KEY_1418, 'true');
+  return {
+    ok: true,
+    affluenzeAttiveIndicizzate: affluenze,
+    scrutiniAttiviIndicizzati: scrutini,
+    durataMs: Date.now() - iniziato,
+    versioneBackend: CODICE_BACKEND_VERSIONE
+  };
+}
+
+function ricostruisciGuardieAttive1418() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const r = ricostruisciGuardieAttive1418_();
+    Logger.log(JSON.stringify(r, null, 2));
+    console.log(JSON.stringify(r));
+    return r;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function statoGuardieAttive1418() {
+  const props = PropertiesService.getScriptProperties();
+  const all = props.getProperties();
+  let aff = 0, scr = 0;
+  Object.keys(all).forEach(function(k) {
+    if (k.indexOf(ACTIVE_AFF_GUARD_PREFIX_1418) === 0) aff++;
+    if (k.indexOf(ACTIVE_SCR_GUARD_PREFIX_1418) === 0) scr++;
+  });
+  const r = {
+    ok: true,
+    ready: props.getProperty(ACTIVE_GUARDS_READY_KEY_1418) === 'true',
+    affluenzaKeys: aff,
+    scrutinioKeys: scr,
+    versioneBackend: CODICE_BACKEND_VERSIONE
+  };
+  Logger.log(JSON.stringify(r, null, 2));
+  console.log(JSON.stringify(r));
+  return r;
+}
+
 function salvaAffluenza(body) {
   const sessione = richiedeSessione(body && body.sessionToken);
   if (!sessione.ok) return sessione;
@@ -1209,14 +2065,17 @@ function salvaAffluenza(body) {
   if (erroreValidazione) return { ok: false, error: erroreValidazione, code: 'INVALID_DATA' };
 
   const lock = LockService.getScriptLock();
+  const attesaLockIniziata = Date.now();
   try {
     lock.waitLock(TIMEOUT_LOCK_INVII_MS);
   } catch (e) {
     return { ok: false, error: 'Il coordinamento sta ricevendo molti invii in questo momento. Riprova tra pochi secondi.', code: 'BUSY' };
   }
 
+  const lockAcquisitoAt = Date.now();
+  let postCommitAffluenza1418 = null;
+
   try {
-    SpreadsheetApp.flush();
     const idInvio = body.idInvio || Utilities.getUuid();
     const intestazioni = [
       'Timestamp', 'ID Invio', 'Codice', 'Nome e Cognome', 'Municipio', 'Sezione', 'Telefono',
@@ -1228,7 +2087,6 @@ function salvaAffluenza(body) {
     if (sh.getLastColumn() < intestazioni.length) {
       sh.getRange(1, 1, 1, intestazioni.length).setValues([intestazioni]);
     }
-    assicuraStatiCorrezioni_(sh);
 
     if (gia_inviato(sh, idInvio)) {
       logTecnico_('affluenza', 'DUPLICATO', idInvio, body.codice, body.municipio, body.sezione, '', body.versioneApp);
@@ -1243,8 +2101,17 @@ function salvaAffluenza(body) {
       if (!verificaCorrezione.ok) {
         return { ok: false, error: testoErroreCorrezione(verificaCorrezione.code), code: verificaCorrezione.code };
       }
-    } else if (contaInviiAttivi_(sh, body, 'affluenza') > 0) {
-      return { ok: false, error: 'Esiste già una rilevazione attiva per questo orario. Usa la correzione.', code: 'ACTIVE_TURNOUT_EXISTS' };
+    } else {
+      const conteggioGuardia = leggiGuardiaAffluenza1418_(body);
+      const attivi = conteggioGuardia === null
+        ? (function() {
+            const conteggioLive = contaInviiAttiviDashboardLive1417_(body, 'affluenza');
+            return conteggioLive === null ? contaInviiAttivi_(sh, body, 'affluenza') : conteggioLive;
+          })()
+        : conteggioGuardia;
+      if (attivi > 0) {
+        return { ok: false, error: 'Esiste già una rilevazione attiva per questo orario. Usa la correzione.', code: 'ACTIVE_TURNOUT_EXISTS' };
+      }
     }
 
     let elettori = numOrVuoto(body.elettori);
@@ -1269,8 +2136,9 @@ function salvaAffluenza(body) {
       ? ''
       : Math.round(percDecimale * 1000) / 10;
 
+    const timestampInvio = new Date();
     sh.appendRow([
-      new Date(), idInvio, body.codice || '', body.rappresentante || '',
+      timestampInvio, idInvio, body.codice || '', body.rappresentante || '',
       body.municipio || '', body.sezione || '', body.telefono || '',
       testoSicuroFoglio_(body.giorno, 40), testoSicuroFoglio_(body.orario, 20),
       elettori, maschi, femmine, totale, percDecimale, testoSicuroFoglio_(body.note, 500),
@@ -1286,39 +2154,113 @@ function salvaAffluenza(body) {
       }
     }
 
-    // Individua la colonna dalla sua intestazione, senza dipendere dalla
-    // posizione fisica del foglio, e forza valore e formato sulla riga appena
-    // inserita.
-    const intestazioniReali = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
-    const colPercentuale = intestazioniReali.indexOf('% Affluenza') + 1;
-    if (colPercentuale > 0) {
-      const cellaPercentuale = sh.getRange(sh.getLastRow(), colPercentuale);
-      if (percDecimale === '') {
-        cellaPercentuale.clearContent();
-      } else {
-        cellaPercentuale.setValue(percDecimale).setNumberFormat('0.0%');
-      }
-    }
-    SpreadsheetApp.flush();
+    const rigaSalvata = sh.getLastRow();
 
-    // La richiesta dell'app termina senza attendere la ricostruzione della
-    // dashboard. Il trigger periodico elaborerà la revisione più recente.
+    SpreadsheetApp.flush();
+    scriviGuardiaAffluenza1418_(body, idInvio);
+    incrementaRevisioniDashboard1417_(false);
     marcaDashboardAffluenzaDaAggiornare_();
 
-    const rigaSalvata = sh.getLastRow();
-    logTecnico_('affluenza', 'OK', idInvio, body.codice, body.municipio, body.sezione, '', body.versioneApp);
-    return {
-      ok: true,
+    postCommitAffluenza1418 = {
       idInvio: idInvio,
-      riga: rigaSalvata,
-      duplicato: false,
-      correzione: !!body.correzioneDi,
-      versioneBackend: CODICE_BACKEND_VERSIONE,
-      salvato: { elettori: elettori, maschi: maschi, femmine: femmine, totale: totale, percentuale: percVisuale }
+      rigaSalvata: rigaSalvata,
+      timestampInvio: timestampInvio,
+      elettori: elettori,
+      maschi: maschi,
+      femmine: femmine,
+      totale: totale,
+      percDecimale: percDecimale,
+      percVisuale: percVisuale,
+      lockWaitMs: lockAcquisitoAt - attesaLockIniziata,
+      lockHeldMs: Date.now() - lockAcquisitoAt
     };
   } finally {
     lock.releaseLock();
   }
+
+  if (postCommitAffluenza1418) {
+    try {
+      const shAff = getDatabaseSpreadsheet_().getSheetByName(FOGLI.AFFLUENZA);
+      const intestazioniReali = shAff.getRange(1, 1, 1, shAff.getLastColumn()).getValues()[0];
+      const colPercentuale = intestazioniReali.indexOf('% Affluenza') + 1;
+      if (colPercentuale > 0 && postCommitAffluenza1418.percDecimale !== '') {
+        shAff.getRange(postCommitAffluenza1418.rigaSalvata, colPercentuale).setNumberFormat('0.0%');
+      }
+    } catch (e) {
+      logError('formato percentuale affluenza 14.1.8', e);
+    }
+
+    try {
+      if (!aggiornaDashboardLiveAffluenza1417_(
+            body,
+            postCommitAffluenza1418.idInvio,
+            postCommitAffluenza1418.timestampInvio,
+            postCommitAffluenza1418.elettori,
+            postCommitAffluenza1418.maschi,
+            postCommitAffluenza1418.femmine,
+            postCommitAffluenza1418.totale,
+            postCommitAffluenza1418.percVisuale
+          )) {
+        marcaDashboardLiveSporca1417_(false);
+      }
+    } catch (e) {
+      marcaDashboardLiveSporca1417_(false);
+      logError('dashboard live affluenza 14.1.8', e);
+    }
+
+    try {
+      logTecnico_('affluenza', 'OK', postCommitAffluenza1418.idInvio, body.codice, body.municipio, body.sezione, '', body.versioneApp);
+    } catch (e) {}
+
+    return {
+      ok: true,
+      idInvio: postCommitAffluenza1418.idInvio,
+      riga: postCommitAffluenza1418.rigaSalvata,
+      duplicato: false,
+      correzione: !!body.correzioneDi,
+      versioneBackend: CODICE_BACKEND_VERSIONE,
+      performance: {
+        lockWaitMs: postCommitAffluenza1418.lockWaitMs,
+        lockHeldMs: postCommitAffluenza1418.lockHeldMs
+      },
+      salvato: {
+        elettori: postCommitAffluenza1418.elettori,
+        maschi: postCommitAffluenza1418.maschi,
+        femmine: postCommitAffluenza1418.femmine,
+        totale: postCommitAffluenza1418.totale,
+        percentuale: postCommitAffluenza1418.percVisuale
+      }
+    };
+  }
+
+  return { ok: false, code: 'INTERNAL_ERROR', error: 'Invio non completato.' };
+}
+
+function chiaveScrutinioParziale14110_(idInvio) {
+  const id = String(idInvio || '');
+  if (!id) return '';
+  const digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    id,
+    Utilities.Charset.UTF_8
+  );
+  const impronta = Utilities.base64EncodeWebSafe(digest).replace(/=+$/, '').slice(0, 32);
+  return SCRUTINIO_PARTIAL_PREFIX_14110 + impronta;
+}
+
+function scrutinioParzialePresente14110_(idInvio) {
+  const key = chiaveScrutinioParziale14110_(idInvio);
+  return !!(key && PropertiesService.getScriptProperties().getProperty(key));
+}
+
+function segnaScrutinioParziale14110_(idInvio) {
+  const key = chiaveScrutinioParziale14110_(idInvio);
+  if (key) PropertiesService.getScriptProperties().setProperty(key, String(Date.now()));
+}
+
+function pulisciMarcatoreScrutinioParziale14110_(idInvio) {
+  const key = chiaveScrutinioParziale14110_(idInvio);
+  if (key) PropertiesService.getScriptProperties().deleteProperty(key);
 }
 
 function salvaScrutinio(body) {
@@ -1353,15 +2295,17 @@ function salvaScrutinio(body) {
   if (erroreValidazione) return { ok: false, error: erroreValidazione, code: 'INVALID_DATA' };
 
   const lock = LockService.getScriptLock();
+  const attesaLockIniziata = Date.now();
   try {
-    lock.waitLock(TIMEOUT_LOCK_INVII_MS);
+    lock.waitLock(TIMEOUT_LOCK_SCRUTINIO_MS_14110);
   } catch (e) {
     return { ok: false, error: 'Il coordinamento sta ricevendo molti invii in questo momento. Riprova tra pochi secondi.', code: 'BUSY' };
   }
 
+  const lockAcquisitoAt = Date.now();
+  let postCommitScrutinio1418 = null;
   let idInvio;
   try {
-    SpreadsheetApp.flush();
     idInvio = body.idInvio || Utilities.getUuid();
 
     const intestazioniScrutinio = [
@@ -1385,9 +2329,9 @@ function salvaScrutinio(body) {
       shRiepilogo.getRange(1, 1, 1, intestazioniScrutinio.length).setFontWeight('bold');
       shRiepilogo.setFrozenRows(1);
     }
-    assicuraStatiCorrezioni_(shRiepilogo);
 
     if (gia_inviato(shRiepilogo, idInvio)) {
+      pulisciMarcatoreScrutinioParziale14110_(idInvio);
       logTecnico_('scrutinio', 'DUPLICATO', idInvio, body.codice, body.municipio, body.sezione, '', body.versioneApp);
       return { ok: true, duplicato: true, idInvio: idInvio, versioneBackend: CODICE_BACKEND_VERSIONE };
     }
@@ -1401,7 +2345,13 @@ function salvaScrutinio(body) {
         return { ok: false, error: testoErroreCorrezione(verificaCorrezione.code), code: verificaCorrezione.code };
       }
     } else {
-      const attivi = contaInviiAttivi_(shRiepilogo, body, 'scrutinio');
+      const conteggioGuardia = leggiGuardiaScrutinio1418_(body);
+      const attivi = conteggioGuardia === null
+        ? (function() {
+            const conteggioLive = contaInviiAttiviDashboardLive1417_(body, 'scrutinio');
+            return conteggioLive === null ? contaInviiAttivi_(shRiepilogo, body, 'scrutinio') : conteggioLive;
+          })()
+        : conteggioGuardia;
       if (attivi > 1) return { ok: false, error: 'Sono presenti più scrutini attivi: serve un intervento del coordinamento.', code: 'MULTIPLE_ACTIVE_SCRUTINIES' };
       if (attivi === 1) return { ok: false, error: 'Esiste già uno scrutinio attivo. Usa la correzione.', code: 'ACTIVE_SCRUTINY_EXISTS' };
     }
@@ -1409,14 +2359,19 @@ function salvaScrutinio(body) {
     const sc = body.schedaComune || {};
     const sm = body.schedaMunicipio || {};
 
-    // I dettagli vengono rigenerati in modo idempotente prima del record di
-    // riepilogo. Se una scrittura si interrompe, il retry elimina le righe
-    // parziali con lo stesso ID e le ricrea; il riepilogo resta il commit finale.
-    eliminaDettagliScrutinio_(idInvio);
+    // 14.1.10: sui nuovi ID evitiamo quattro scansioni complete dei fogli
+    // di dettaglio dentro il lock globale. Il marcatore viene impostato prima
+    // delle scritture: solo un retry di un tentativo realmente interrotto deve
+    // cercare ed eliminare eventuali righe parziali.
+    if (scrutinioParzialePresente14110_(idInvio)) {
+      eliminaDettagliScrutinio_(idInvio);
+    }
+    segnaScrutinioParziale14110_(idInvio);
     salvaDettagliScrutinio(idInvio, body);
 
+    const timestampInvio = new Date();
     shRiepilogo.appendRow([
-      new Date(), idInvio, body.codice || '', body.municipio || '', body.sezione || '',
+      timestampInvio, idInvio, body.codice || '', body.municipio || '', body.sezione || '',
       body.rappresentante || '', body.telefono || '',
       numOrVuoto(body.elettori), numOrVuoto(body.votanti),
       numOrVuoto(sc.valide), numOrVuoto(sc.bianche), numOrVuoto(sc.nulle), numOrVuoto(sc.contestate),
@@ -1431,23 +2386,65 @@ function salvaScrutinio(body) {
       if (!applicata.ok) {
         shRiepilogo.deleteRow(shRiepilogo.getLastRow());
         eliminaDettagliScrutinio_(idInvio);
+        pulisciMarcatoreScrutinioParziale14110_(idInvio);
         return { ok: false, error: testoErroreCorrezione(applicata.code), code: applicata.code };
       }
     }
-    SpreadsheetApp.flush();
+
     const rigaSalvata = shRiepilogo.getLastRow();
-    logTecnico_('scrutinio', 'OK', idInvio, body.codice, body.municipio, body.sezione, '', body.versioneApp);
-    return {
-      ok: true,
+
+    SpreadsheetApp.flush();
+    const precedenteGuardia = leggiGuardiaScrutinio1418_(body);
+    scriviGuardiaScrutinio1418_(
+      body,
+      idInvio,
+      body.correzioneDi ? Math.max(1, Number(precedenteGuardia || 1)) : 1
+    );
+    incrementaRevisioniDashboard1417_(true);
+    pulisciMarcatoreScrutinioParziale14110_(idInvio);
+
+    postCommitScrutinio1418 = {
       idInvio: idInvio,
-      riga: rigaSalvata,
-      duplicato: false,
-      correzione: !!body.correzioneDi,
-      versioneBackend: CODICE_BACKEND_VERSIONE
+      rigaSalvata: rigaSalvata,
+      timestampInvio: timestampInvio,
+      lockWaitMs: lockAcquisitoAt - attesaLockIniziata,
+      lockHeldMs: Date.now() - lockAcquisitoAt
     };
   } finally {
     lock.releaseLock();
   }
+
+  if (postCommitScrutinio1418) {
+    try {
+      if (!aggiornaDashboardLiveScrutinio1417_(
+            body, postCommitScrutinio1418.idInvio, postCommitScrutinio1418.timestampInvio
+          )) {
+        marcaDashboardLiveSporca1417_(true);
+      }
+    } catch (e) {
+      marcaDashboardLiveSporca1417_(true);
+      logError('dashboard live scrutinio 14.1.8', e);
+    }
+
+    try {
+      logTecnico_('scrutinio', 'OK', postCommitScrutinio1418.idInvio, body.codice, body.municipio, body.sezione, '', body.versioneApp);
+    } catch (e) {}
+
+    return {
+      ok: true,
+      idInvio: postCommitScrutinio1418.idInvio,
+      riga: postCommitScrutinio1418.rigaSalvata,
+      duplicato: false,
+      correzione: !!body.correzioneDi,
+      versioneBackend: CODICE_BACKEND_VERSIONE,
+      performance: {
+        lockWaitMs: postCommitScrutinio1418.lockWaitMs,
+        lockHeldMs: postCommitScrutinio1418.lockHeldMs
+      }
+    };
+  }
+
+  return { ok: false, code: 'INTERNAL_ERROR', error: 'Scrutinio non completato.' };
 }
 
 function eliminaRighePerId_(sheet, idInvio) {
@@ -1508,7 +2505,7 @@ function salvaDettagliScrutinio(idInvio, body) {
         idInvio,
         municipio,
         sezione,
-        testoSicuroFoglio_(normalizzaLivelloDashboard_(l.livello), 40),
+        livelloSicuroFoglio_(l.livello),
         testoSicuroFoglio_(l.nome, 160),
         numOrVuoto(l.voti)
       ];
@@ -1526,7 +2523,7 @@ function salvaDettagliScrutinio(idInvio, body) {
         idInvio,
         municipio,
         sezione,
-        testoSicuroFoglio_(normalizzaLivelloDashboard_(p.livello), 40),
+        livelloSicuroFoglio_(p.livello),
         testoSicuroFoglio_(p.candidato, 160),
         numOrVuoto(p.voti)
       ];
@@ -1599,9 +2596,8 @@ function validaVociNumeriche_(voci, campoNome, campoVoti, etichetta) {
     const voce = voci[i] || {};
     const nome = String(voce[campoNome] || '').trim();
     if (!nome || nome.length > 160) return etichetta + ': nome mancante o troppo lungo.';
-    const livelloNorm = voce.livello === undefined ? '' : normalizzaLivelloDashboard_(voce.livello);
-    if (voce.livello !== undefined && livelloNorm !== 'Comune' && livelloNorm !== 'Municipio') return etichetta + ': livello non valido.';
-    const livello = livelloNorm.toLowerCase();
+    // 14.1.11: livello e nome si confrontano normalizzati ("Lista-A" = "lista a", "Comune" = "capitolina").
+    const livello = normalizzaLivelloDashboard_(voce.livello).toLowerCase();
     const chiave = livello + '|' + normalizzaNomeListaDashboard_(nome);
     if (viste[chiave]) return etichetta + ': voce duplicata (' + nome + ').';
     viste[chiave] = true;
@@ -2274,6 +3270,7 @@ function rigeneraTuttiCodiciAccessoSicuri() {
     const props = PropertiesService.getScriptProperties();
     props.setProperty('ACCESS_CODE_ROTATED_AT', new Date().toISOString());
     props.setProperty('ACCESS_CODE_ROTATION_VERSION', CODICE_BACKEND_VERSIONE);
+    invalidaCacheRappresentanti_();
     SpreadsheetApp.flush();
 
     return {
@@ -2310,8 +3307,7 @@ function verificaSicurezzaCodiciAccesso() {
   for (let i = 1; i < valori.length; i++) {
     const r = valori[i];
     const attivoRaw = valoreColonna(r, idx, ['Attivo']);
-    const attivo = attivoRaw === true ||
-      ['TRUE', 'VERO', '1'].indexOf(String(attivoRaw).trim().toUpperCase()) !== -1;
+    const attivo = valoreAttivo_(attivoRaw);
     if (!attivo) continue;
     attive++;
     if (String(valoreColonna(r, idx, ['Codice']) || '').trim()) plaintext++;
@@ -2369,6 +3365,537 @@ function diagnosticaArchivio() {
   console.log(JSON.stringify(risultato));
   return risultato;
 }
+
+
+// ===================== BACKUP / SNAPSHOT PRODUZIONE =========================
+// 14.1.2: i backup completi vengono accodati e lavorati da trigger separati.
+// Questo evita che una richiesta manuale o il Control Center restino bloccati
+// fino al limite massimo di esecuzione Apps Script. La copia Drive può durare
+// diversi minuti: il sistema registra prima un job persistente e predispone un
+// finalizzatore separato, così un timeout dopo makeCopy() non genera duplicati.
+
+function getOrCreateBackupFolder_() {
+  const props = PropertiesService.getScriptProperties();
+  const versioneSicurezza = String(props.getProperty('BACKUP_FOLDER_SECURITY_VERSION') || '');
+  const id = String(props.getProperty('BACKUP_FOLDER_ID') || '').trim();
+
+  // Riutilizza esclusivamente una cartella creata e marcata dalla release
+  // security-reviewed. Non cerca mai cartelle per nome.
+  if (id && versioneSicurezza === BACKUP_FOLDER_SECURITY_VERSION) {
+    try { return DriveApp.getFolderById(id); } catch (e) {}
+  }
+
+  if (id && versioneSicurezza !== BACKUP_FOLDER_SECURITY_VERSION) {
+    props.setProperty('BACKUP_PREVIOUS_FOLDER_ID', id);
+  }
+
+  const tz = Session.getScriptTimeZone() || 'Europe/Rome';
+  const stamp = Utilities.formatDate(new Date(), tz, 'yyyyMMdd-HHmmss');
+  const folder = DriveApp.createFolder(BACKUP_FOLDER_NAME + ' - ' + stamp);
+  try {
+    folder.setDescription(
+      'Cartella dedicata creata automaticamente da SeggioLink ' + CODICE_BACKEND_VERSIONE +
+      '. Contiene copie complete del database di produzione: non condividere.'
+    );
+  } catch (e) {}
+
+  props.setProperty('BACKUP_FOLDER_ID', folder.getId());
+  // Questo marker descrive il modello di sicurezza della cartella, non la
+  // versione dell'app. Rimane 14.1.1 perché quella release ha introdotto
+  // l'ID persistente della cartella dedicata.
+  props.setProperty('BACKUP_FOLDER_SECURITY_VERSION', BACKUP_FOLDER_SECURITY_VERSION);
+  props.setProperty('BACKUP_FOLDER_CREATED_AT', new Date().toISOString());
+  return folder;
+}
+
+function rimuoviTriggerHandler_(handler) {
+  let rimossi = 0;
+  ScriptApp.getProjectTriggers().forEach(function(t) {
+    if (t.getHandlerFunction() === handler) {
+      try { ScriptApp.deleteTrigger(t); rimossi++; } catch (e) {}
+    }
+  });
+  return rimossi;
+}
+
+function creaTriggerUnaTantum_(handler, delayMs) {
+  const minimo = Math.max(60 * 1000, Number(delayMs) || 60 * 1000);
+  return ScriptApp.newTrigger(handler).timeBased().after(minimo).create();
+}
+
+function snapshotPending_() {
+  const props = PropertiesService.getScriptProperties();
+  const nome = String(props.getProperty('SNAPSHOT_PENDING_NAME') || '');
+  if (!nome) return null;
+  return {
+    nome: nome,
+    motivo: String(props.getProperty('SNAPSHOT_PENDING_REASON') || ''),
+    richiestoIl: String(props.getProperty('SNAPSHOT_PENDING_REQUESTED_AT') || ''),
+    iniziatoIl: String(props.getProperty('SNAPSHOT_PENDING_STARTED_AT') || ''),
+    stato: String(props.getProperty('SNAPSHOT_PENDING_STATE') || 'QUEUED'),
+    tentativo: Number(props.getProperty('SNAPSHOT_PENDING_ATTEMPT') || '0')
+  };
+}
+
+function clearSnapshotPending_() {
+  const props = PropertiesService.getScriptProperties();
+  [
+    'SNAPSHOT_PENDING_NAME',
+    'SNAPSHOT_PENDING_REASON',
+    'SNAPSHOT_PENDING_REQUESTED_AT',
+    'SNAPSHOT_PENDING_STARTED_AT',
+    'SNAPSHOT_PENDING_STATE',
+    'SNAPSHOT_PENDING_ATTEMPT'
+  ].forEach(function(k) { props.deleteProperty(k); });
+}
+
+function fileSnapshotPerNome_(folder, nome) {
+  if (!folder || !nome) return null;
+  const it = folder.getFilesByName(String(nome));
+  return it.hasNext() ? it.next() : null;
+}
+
+function registraSnapshotCompletato_(file, nome, motivo, richiestoIl) {
+  const props = PropertiesService.getScriptProperties();
+  const creatoIl = file && file.getDateCreated ? file.getDateCreated() : new Date();
+  const iso = creatoIl instanceof Date && !isNaN(creatoIl.getTime())
+    ? creatoIl.toISOString()
+    : new Date().toISOString();
+
+  props.setProperty('LAST_SNAPSHOT_AT', iso);
+  props.setProperty('LAST_SNAPSHOT_NAME', String(nome || (file ? file.getName() : '')));
+  props.setProperty('LAST_SNAPSHOT_REASON', String(motivo || ''));
+  if (file) props.setProperty('LAST_SNAPSHOT_FILE_ID', file.getId());
+  props.setProperty('LAST_SNAPSHOT_REQUESTED_AT', String(richiestoIl || ''));
+  props.setProperty('LAST_SNAPSHOT_STATUS', 'COMPLETED');
+  props.deleteProperty('LAST_SNAPSHOT_ERROR');
+  clearSnapshotPending_();
+
+  try { CacheService.getScriptCache().remove('dashboard_system_status_1417'); } catch (e) {}
+  return {
+    ok: true,
+    status: 'COMPLETED',
+    nome: String(nome || (file ? file.getName() : '')),
+    creatoIl: iso,
+    motivo: String(motivo || ''),
+    fileId: file ? file.getId() : ''
+  };
+}
+
+function programmaPuliziaSnapshot_() {
+  // La retention è separata dalla copia: non può far fallire un backup già creato.
+  try {
+    rimuoviTriggerHandler_(BACKUP_CLEANUP_HANDLER);
+    creaTriggerUnaTantum_(BACKUP_CLEANUP_HANDLER, 2 * 60 * 1000);
+  } catch (e) {
+    // Il backup è già valido anche se la pianificazione della retention fallisce.
+    PropertiesService.getScriptProperties().setProperty(
+      'LAST_RETENTION_ERROR',
+      String(e && e.message ? e.message : e)
+    );
+  }
+}
+
+function pulisciSnapshotVecchi_(folder) {
+  const files = [];
+  const it = folder.getFiles();
+  while (it.hasNext()) {
+    const file = it.next();
+    if (String(file.getName()).indexOf('SeggioLink_BACKUP_') !== 0) continue;
+    files.push(file);
+  }
+  files.sort(function(a, b) {
+    return b.getDateCreated().getTime() - a.getDateCreated().getTime();
+  });
+
+  let rimossi = 0;
+  // Elimina al massimo 10 file per esecuzione. Normalmente, con il trigger
+  // orario, ne verrà eliminato uno soltanto.
+  const massimoPerRun = 10;
+  for (let i = BACKUP_RETENTION_COUNT;
+       i < files.length && rimossi < massimoPerRun;
+       i++) {
+    try { files[i].setTrashed(true); rimossi++; } catch (e) {}
+  }
+  return {
+    rimossi: rimossi,
+    totaliPrima: files.length,
+    restanoDaEliminare: Math.max(0, files.length - BACKUP_RETENTION_COUNT - rimossi)
+  };
+}
+
+function pulisciSnapshotVecchiAutomatico_() {
+  try {
+    const folder = getOrCreateBackupFolder_();
+    const esito = pulisciSnapshotVecchi_(folder);
+    const props = PropertiesService.getScriptProperties();
+    props.setProperty('LAST_RETENTION_AT', new Date().toISOString());
+    props.setProperty('LAST_RETENTION_REMOVED', String(esito.rimossi || 0));
+    props.deleteProperty('LAST_RETENTION_ERROR');
+
+    if (esito.restanoDaEliminare > 0) {
+      creaTriggerUnaTantum_(BACKUP_CLEANUP_HANDLER, 2 * 60 * 1000);
+    }
+    return { ok: true, retention: BACKUP_RETENTION_COUNT, dettaglio: esito };
+  } catch (e) {
+    PropertiesService.getScriptProperties().setProperty(
+      'LAST_RETENTION_ERROR',
+      String(e && e.message ? e.message : e)
+    );
+    return { ok: false, error: String(e && e.message ? e.message : e) };
+  }
+}
+
+function accodaSnapshotProduzione_(motivo) {
+  const props = PropertiesService.getScriptProperties();
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(1500)) {
+    return { ok: false, code: 'SNAPSHOT_BUSY', error: 'Gestione snapshot occupata. Riprova tra poco.' };
+  }
+
+  try {
+    const pending = snapshotPending_();
+    if (pending) {
+      const t = Date.parse(pending.richiestoIl || '');
+      const eta = Number.isFinite(t) ? Date.now() - t : 0;
+      if (!Number.isFinite(eta) || eta < BACKUP_PENDING_MAX_AGE_MS) {
+        return {
+          ok: true,
+          queued: true,
+          alreadyPending: true,
+          status: pending.stato || 'QUEUED',
+          nome: pending.nome,
+          motivo: pending.motivo,
+          richiestoIl: pending.richiestoIl
+        };
+      }
+      // Job troppo vecchio: non crea una seconda copia alla cieca. Il
+      // finalizzatore proverà a riconciliare il file esistente.
+      try {
+        rimuoviTriggerHandler_(BACKUP_FINALIZER_HANDLER);
+        creaTriggerUnaTantum_(BACKUP_FINALIZER_HANDLER, 60 * 1000);
+      } catch (e) {}
+      return {
+        ok: true,
+        queued: true,
+        alreadyPending: true,
+        status: 'RECOVERY',
+        nome: pending.nome,
+        motivo: pending.motivo,
+        richiestoIl: pending.richiestoIl
+      };
+    }
+
+    // Inizializza qui la cartella: è un'operazione rapida e garantisce che
+    // l'ID sicuro sia persistito prima che parta il worker.
+    getOrCreateBackupFolder_();
+
+    const tz = Session.getScriptTimeZone() || 'Europe/Rome';
+    const now = new Date();
+    const stamp = Utilities.formatDate(now, tz, 'yyyy-MM-dd_HHmmss');
+    const reason = String(motivo || 'manuale')
+      .replace(/[^A-Za-z0-9_-]+/g, '-')
+      .slice(0, 30) || 'manuale';
+    const suffisso = Utilities.getUuid().replace(/-/g, '').slice(0, 6);
+    const nome = 'SeggioLink_BACKUP_' + stamp + '_' + reason + '_' + suffisso;
+
+    props.setProperty('SNAPSHOT_PENDING_NAME', nome);
+    props.setProperty('SNAPSHOT_PENDING_REASON', reason);
+    props.setProperty('SNAPSHOT_PENDING_REQUESTED_AT', now.toISOString());
+    props.setProperty('SNAPSHOT_PENDING_STATE', 'QUEUED');
+    props.setProperty('SNAPSHOT_PENDING_ATTEMPT', '0');
+    props.setProperty('LAST_SNAPSHOT_STATUS', 'QUEUED');
+    props.deleteProperty('LAST_SNAPSHOT_ERROR');
+
+    rimuoviTriggerHandler_(BACKUP_WORKER_HANDLER);
+    creaTriggerUnaTantum_(BACKUP_WORKER_HANDLER, 60 * 1000);
+
+    try { CacheService.getScriptCache().remove('dashboard_system_status_1417'); } catch (e) {}
+
+    return {
+      ok: true,
+      queued: true,
+      status: 'QUEUED',
+      nome: nome,
+      motivo: reason,
+      richiestoIl: now.toISOString()
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function eseguiSnapshotPendente_() {
+  const props = PropertiesService.getScriptProperties();
+  const pending = snapshotPending_();
+  if (!pending) return { ok: true, skipped: true, reason: 'NO_PENDING_SNAPSHOT' };
+
+  const folder = getOrCreateBackupFolder_();
+
+  // Idempotenza: se un tentativo precedente è scaduto dopo makeCopy(), il file
+  // esiste già. In quel caso lo registriamo senza creare una seconda copia.
+  const esistente = fileSnapshotPerNome_(folder, pending.nome);
+  if (esistente) {
+    const ok = registraSnapshotCompletato_(
+      esistente,
+      pending.nome,
+      pending.motivo,
+      pending.richiestoIl
+    );
+    programmaPuliziaSnapshot_();
+    return ok;
+  }
+
+  props.setProperty('SNAPSHOT_PENDING_STATE', 'IN_PROGRESS');
+  props.setProperty('SNAPSHOT_PENDING_STARTED_AT', new Date().toISOString());
+  props.setProperty(
+    'SNAPSHOT_PENDING_ATTEMPT',
+    String(Number(pending.tentativo || 0) + 1)
+  );
+  props.setProperty('LAST_SNAPSHOT_STATUS', 'IN_PROGRESS');
+
+  // Il finalizzatore viene programmato PRIMA della copia. Se makeCopy() usa
+  // tutto il tempo disponibile e Apps Script interrompe questa esecuzione, il
+  // finalizzatore successivo potrà trovare il file e registrarlo.
+  rimuoviTriggerHandler_(BACKUP_FINALIZER_HANDLER);
+  creaTriggerUnaTantum_(BACKUP_FINALIZER_HANDLER, 8 * 60 * 1000);
+
+  const file = DriveApp.getFileById(DATABASE_SPREADSHEET_ID)
+    .makeCopy(pending.nome, folder);
+
+  // Nessuna scansione/retention qui: appena makeCopy() ritorna, persiste subito
+  // il successo. È il punto che evita il timeout osservato nella 14.1.1.
+  const risultato = registraSnapshotCompletato_(
+    file,
+    pending.nome,
+    pending.motivo,
+    pending.richiestoIl
+  );
+  programmaPuliziaSnapshot_();
+  return risultato;
+}
+
+function finalizzaSnapshotPendente_() {
+  const props = PropertiesService.getScriptProperties();
+  const pending = snapshotPending_();
+  if (!pending) return { ok: true, skipped: true, reason: 'NO_PENDING_SNAPSHOT' };
+
+  try {
+    const folder = getOrCreateBackupFolder_();
+    const file = fileSnapshotPerNome_(folder, pending.nome);
+    if (file) {
+      const risultato = registraSnapshotCompletato_(
+        file,
+        pending.nome,
+        pending.motivo,
+        pending.richiestoIl
+      );
+      programmaPuliziaSnapshot_();
+      return risultato;
+    }
+
+    const t = Date.parse(pending.richiestoIl || '');
+    const eta = Number.isFinite(t) ? Date.now() - t : BACKUP_PENDING_MAX_AGE_MS + 1;
+    if (eta >= BACKUP_PENDING_MAX_AGE_MS) {
+      props.setProperty('LAST_SNAPSHOT_STATUS', 'FAILED');
+      props.setProperty(
+        'LAST_SNAPSHOT_ERROR',
+        'Snapshot non trovato dopo il tempo massimo di riconciliazione.'
+      );
+      clearSnapshotPending_();
+      try { CacheService.getScriptCache().remove('dashboard_system_status_1417'); } catch (e) {}
+      return { ok: false, code: 'SNAPSHOT_NOT_FOUND', error: 'Snapshot non trovato.' };
+    }
+
+    // Ancora troppo presto per dichiarare fallimento: riprova solo a
+    // riconciliare, senza creare una seconda copia.
+    creaTriggerUnaTantum_(BACKUP_FINALIZER_HANDLER, 5 * 60 * 1000);
+    return { ok: true, pending: true, status: pending.stato || 'IN_PROGRESS' };
+  } catch (e) {
+    props.setProperty('LAST_SNAPSHOT_STATUS', 'FAILED');
+    props.setProperty('LAST_SNAPSHOT_ERROR', String(e && e.message ? e.message : e));
+    return { ok: false, error: String(e && e.message ? e.message : e) };
+  }
+}
+
+function recuperaSnapshotEsistente1412() {
+  // One-shot per la migrazione dalla 14.1.1: se makeCopy() ha creato il file
+  // ma l'esecuzione è scaduta prima di registrarlo, recupera il backup più
+  // recente nella cartella dedicata e lo registra come ultimo snapshot.
+  const props = PropertiesService.getScriptProperties();
+  const folder = getOrCreateBackupFolder_();
+  const it = folder.getFiles();
+  let ultimo = null;
+
+  while (it.hasNext()) {
+    const file = it.next();
+    if (String(file.getName()).indexOf('SeggioLink_BACKUP_') !== 0) continue;
+    if (!ultimo || file.getDateCreated().getTime() > ultimo.getDateCreated().getTime()) {
+      ultimo = file;
+    }
+  }
+
+  if (!ultimo) {
+    return { ok: false, code: 'NO_SNAPSHOT_FOUND', error: 'Nessuno snapshot trovato nella cartella dedicata.' };
+  }
+
+  const risultato = registraSnapshotCompletato_(
+    ultimo,
+    ultimo.getName(),
+    'recuperato-14.1.2',
+    new Date().toISOString()
+  );
+  risultato.recuperato = true;
+  risultato.cartella = folder.getName();
+  return risultato;
+}
+
+function recuperaSnapshotEsistente1413() {
+  return recuperaSnapshotEsistente1412();
+}
+
+function creaSnapshotProduzione_(motivo) {
+  // Compatibilità interna: dalla 14.1.2 questa funzione NON copia più il file
+  // in modo sincrono; accoda il job e ritorna subito.
+  return accodaSnapshotProduzione_(motivo);
+}
+
+
+function creaSnapshotProduzione() {
+  // Editor-safe: accoda il job senza aprire finestre UI.
+  return accodaSnapshotProduzione_('manuale');
+}
+
+function creaSnapshotProduzioneDaMenu() {
+  const risultato = creaSnapshotProduzione();
+  SpreadsheetApp.getUi().alert(
+    risultato.ok ? '🕒 Snapshot programmato' : '❌ Snapshot non programmato',
+    risultato.ok
+      ? 'La copia completa è stata accodata in background.\n\n' +
+        'Nome: ' + (risultato.nome || '—') + '\n' +
+        'Controlla "Stato Sistema" tra alcuni minuti.'
+      : String(risultato.error || 'Errore snapshot.'),
+    SpreadsheetApp.getUi().ButtonSet.OK
+  );
+  return risultato;
+}
+
+function creaSnapshotAutomatico_() {
+  try {
+    return accodaSnapshotProduzione_('automatico');
+  } catch (e) {
+    logError('creaSnapshotAutomatico_', e);
+    return { ok: false, error: String(e && e.message ? e.message : e) };
+  }
+}
+
+function snapshotAutomaticoAttivo_() {
+  return ScriptApp.getProjectTriggers().some(function(t) {
+    return t.getHandlerFunction() === BACKUP_TRIGGER_HANDLER;
+  });
+}
+
+
+function attivaSnapshotAutomatico() {
+  // Editor-safe: configura il trigger senza popup.
+  disattivaSnapshotAutomatico();
+  ScriptApp.newTrigger(BACKUP_TRIGGER_HANDLER)
+    .timeBased()
+    .everyHours(1)
+    .create();
+
+  const props = PropertiesService.getScriptProperties();
+  const ultimo = Date.parse(String(props.getProperty('LAST_SNAPSHOT_AT') || ''));
+  let primo = { ok: true, skipped: true, reason: 'RECENT_SNAPSHOT_EXISTS' };
+  if (!Number.isFinite(ultimo) || Date.now() - ultimo > 60 * 60 * 1000) {
+    primo = accodaSnapshotProduzione_('attivazione');
+  }
+
+  return {
+    ok: true,
+    primoSnapshot: primo,
+    intervalloMinuti: 60,
+    retention: BACKUP_RETENTION_COUNT,
+    triggerAttivo: snapshotAutomaticoAttivo_()
+  };
+}
+
+function attivaSnapshotAutomaticoDaMenu() {
+  const risultato = attivaSnapshotAutomatico();
+  SpreadsheetApp.getUi().alert(
+    '✅ Snapshot automatici attivati',
+    'È stato programmato un backup completo ogni 60 minuti.\n' +
+    'Le copie vengono lavorate in background per evitare timeout.\n' +
+    'Retention: ultimi ' + BACKUP_RETENTION_COUNT + ' snapshot.',
+    SpreadsheetApp.getUi().ButtonSet.OK
+  );
+  return risultato;
+}
+
+
+function disattivaSnapshotAutomatico() {
+  // Editor-safe: rimuove soltanto i trigger, senza popup.
+  let rimossi = 0;
+  ScriptApp.getProjectTriggers().forEach(function(t) {
+    if (t.getHandlerFunction() === BACKUP_TRIGGER_HANDLER) {
+      ScriptApp.deleteTrigger(t);
+      rimossi++;
+    }
+  });
+  return { ok: true, triggerRimossi: rimossi };
+}
+
+function disattivaSnapshotAutomaticoDaMenu() {
+  const risultato = disattivaSnapshotAutomatico();
+  SpreadsheetApp.getUi().alert(
+    risultato.triggerRimossi
+      ? '✅ Snapshot automatici disattivati.'
+      : 'ℹ️ Nessun trigger snapshot era attivo.'
+  );
+  return risultato;
+}
+
+function snapshotRecenteDisponibile_(maxAgeMs) {
+  const props = PropertiesService.getScriptProperties();
+  if (String(props.getProperty('LAST_SNAPSHOT_STATUS') || '') !== 'COMPLETED') return false;
+  const t = Date.parse(String(props.getProperty('LAST_SNAPSHOT_AT') || ''));
+  return Number.isFinite(t) && Date.now() - t <= Number(maxAgeMs || BACKUP_RECENT_FOR_DESTRUCTIVE_MS);
+}
+
+function creaSnapshotDashboard_(dashboardToken) {
+  const accesso = validaTokenDashboard_(dashboardToken);
+  if (!accesso.ok) return accesso;
+
+  const props = PropertiesService.getScriptProperties();
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) {
+    return { ok: false, code: 'SNAPSHOT_BUSY', error: 'Snapshot già in preparazione. Riprova tra poco.' };
+  }
+
+  try {
+    const now = Date.now();
+    const ultimo = Number(props.getProperty('DASHBOARD_SNAPSHOT_LAST_REQUEST_AT') || '0');
+    const residuo = DASHBOARD_SNAPSHOT_COOLDOWN_MS - (now - ultimo);
+    if (Number.isFinite(ultimo) && ultimo > 0 && residuo > 0) {
+      return {
+        ok: false,
+        code: 'SNAPSHOT_RATE_LIMITED',
+        error: 'È già stato richiesto uno snapshot da poco. Riprova tra qualche minuto.',
+        retryAfterSeconds: Math.ceil(residuo / 1000)
+      };
+    }
+    props.setProperty('DASHBOARD_SNAPSHOT_LAST_REQUEST_AT', String(now));
+  } finally {
+    lock.releaseLock();
+  }
+
+  try {
+    return accodaSnapshotProduzione_('control-center');
+  } catch (e) {
+    return errorePubblicoInterno_('creaSnapshotDashboard_', e);
+  }
+}
+
 
 // ===================== UTILITY ===============================================
 
@@ -2467,7 +3994,7 @@ function collaudoMunicipioIX() {
       const municipio = String(valoreColonna(r, idx, ['Municipio']) || '').trim().replace(/^0+/, '');
       const sezione = String(valoreColonna(r, idx, ['Sezione']) || '').trim();
       const attivoRaw = valoreColonna(r, idx, ['Attivo']);
-      const attivo = attivoRaw === true || String(attivoRaw).trim().toUpperCase() === 'TRUE' || String(attivoRaw).trim() === '1';
+      const attivo = valoreAttivo_(attivoRaw);
       if (municipio === '9' && attivo) attiviIX++;
       if (attivo && municipio !== '9') anomalie.push('Rappresentante attivo fuori dal Municipio IX alla riga ' + (i + 1));
       if (codice) {
@@ -2523,6 +4050,18 @@ function applicaHardeningProduzione1374() {
 }
 
 function applicaHardeningProduzione1400() {
+  return applicaHardeningProduzione1371();
+}
+
+function applicaHardeningProduzione1411() {
+  return applicaHardeningProduzione1371();
+}
+
+function applicaHardeningProduzione1412() {
+  return applicaHardeningProduzione1371();
+}
+
+function applicaHardeningProduzione1413() {
   return applicaHardeningProduzione1371();
 }
 
@@ -2629,8 +4168,8 @@ function verificaProduzionePronta() {
     const righe = shRapp.getDataRange().getDisplayValues();
     const idx = mappaIntestazioni(righe[0]);
     for (let i = 1; i < righe.length; i++) {
-      const attivo = String(valoreColonna(righe[i], idx, ['Attivo']) || '').trim().toUpperCase();
-      if (['TRUE', 'VERO', '1'].indexOf(attivo) === -1) continue;
+      const attivo = valoreColonna(righe[i], idx, ['Attivo']);
+      if (!valoreAttivo_(attivo)) continue;
       rappresentantiAttivi++;
       const mu = normalizzaMunicipioStorico_(valoreColonna(righe[i], idx, ['Municipio']));
       const sez = normalizzaSezione_(valoreColonna(righe[i], idx, ['Sezione']));
@@ -2677,8 +4216,150 @@ function verificaProduzionePronta() {
     avvisi: avvisi,
     verificatoIl: new Date().toISOString()
   };
+  const propsEsito = PropertiesService.getScriptProperties();
+  propsEsito.setProperty('PRODUCTION_READY_LAST_AT', esito.verificatoIl);
+  propsEsito.setProperty('PRODUCTION_READY_LAST_OK', esito.ok ? 'true' : 'false');
+  propsEsito.setProperty('PRODUCTION_READY_LAST_ERRORS', String(errori.length));
   Logger.log(JSON.stringify(esito, null, 2));
   return esito;
+}
+
+
+
+
+function verificaContinuitaStorico1416() {
+  const ss = getDatabaseSpreadsheet_();
+  const sh = ss.getSheetByName(FOGLI.RAPPRESENTANTI);
+  if (!sh || sh.getLastRow() < 2) {
+    return { ok: false, code: 'NO_REPRESENTATIVES', error: 'Nessun rappresentante disponibile per il test.' };
+  }
+
+  const righe = sh.getDataRange().getValues();
+  const idx = mappaIntestazioni(righe[0]);
+  const identita = {};
+  for (let i = 1; i < righe.length; i++) {
+    const r = righe[i];
+    if (!valoreAttivo_(valoreColonna(r, idx, ['Attivo']))) continue;
+    const codice = identitaCodiceRiga_(r, idx);
+    if (codice) identita[codice] = true;
+  }
+
+  const risultati = [];
+  let tuttoOk = true;
+
+  Object.keys(identita).forEach(function(codice) {
+    let a = null;
+    let b = null;
+    try {
+      a = creaSessioneAutenticata_(codice);
+      const storicoA = leggiStoricoInvii({ sessionToken: a.token, limit: 200 });
+      const idsA = storicoA.ok
+        ? (storicoA.items || []).map(function(x) { return String(x.idInvio || ''); }).sort()
+        : [];
+
+      const logoutA = revocaSessione(a.token);
+      const replayA = richiedeSessione(a.token);
+
+      b = creaSessioneAutenticata_(codice);
+      const storicoB = leggiStoricoInvii({ sessionToken: b.token, limit: 200 });
+      const idsB = storicoB.ok
+        ? (storicoB.items || []).map(function(x) { return String(x.idInvio || ''); }).sort()
+        : [];
+
+      const stessoStorico = JSON.stringify(idsA) === JSON.stringify(idsB);
+      const sezioniOk = storicoA.ok && storicoB.ok &&
+        Array.isArray(storicoA.authorizedSections) && storicoA.authorizedSections.length > 0 &&
+        Array.isArray(storicoB.authorizedSections) && storicoB.authorizedSections.length > 0;
+
+      const ok = storicoA.ok === true &&
+        logoutA.ok === true &&
+        replayA.ok === false &&
+        replayA.code === 'SESSION_REVOKED' &&
+        storicoB.ok === true &&
+        stessoStorico &&
+        sezioniOk;
+
+      risultati.push({
+        ok: ok,
+        inviiPrimaLogout: idsA.length,
+        inviiDopoNuovoLogin: idsB.length,
+        stessoStorico: stessoStorico,
+        replayVecchioToken: replayA.code || '',
+        sezioniAutorizzate: storicoB.ok ? (storicoB.authorizedSections || []).length : 0
+      });
+      if (!ok) tuttoOk = false;
+    } catch (e) {
+      tuttoOk = false;
+      risultati.push({
+        ok: false,
+        error: String(e && e.message || e)
+      });
+    } finally {
+      if (a && a.token) {
+        eliminaSessioneAttiva_(a.token);
+        eliminaRevocaSessione_(a.token);
+      }
+      if (b && b.token) {
+        try { revocaSessione(b.token); } catch (e) {}
+        eliminaSessioneAttiva_(b.token);
+        eliminaRevocaSessione_(b.token);
+      }
+    }
+  });
+
+  return {
+    ok: tuttoOk && risultati.length > 0,
+    identitaTestate: risultati.length,
+    risultati: risultati,
+    nota: 'Test non distruttivo: legge lo storico ma non crea, modifica o elimina invii.',
+    versioneBackend: CODICE_BACKEND_VERSIONE
+  };
+}
+
+function preparaProductionCandidate1416() {
+  const esiti = {};
+  esiti.cacheLogin = riscaldaCacheLogin_();
+  esiti.security = verificaSecurityRelease1374();
+  esiti.revocaSessione = verificaRevocaSessione1415();
+  esiti.continuitaStorico = verificaContinuitaStorico1416();
+  esiti.integrita = verificaIntegritaArchivio();
+  esiti.produzione = verificaProduzionePronta();
+  esiti.snapshotAutomaticoGiaAttivo = snapshotAutomaticoAttivo_();
+  esiti.dashboardAutomaticoGiaAttivo = ScriptApp.getProjectTriggers().some(function(t) {
+    return t.getHandlerFunction() === 'aggiornaDashboardSilente';
+  });
+  esiti.backupFolderSecurityVersion =
+    PropertiesService.getScriptProperties().getProperty('BACKUP_FOLDER_SECURITY_VERSION') || '';
+  esiti.snapshotPending = snapshotPending_();
+  esiti.lastSnapshotStatus =
+    PropertiesService.getScriptProperties().getProperty('LAST_SNAPSHOT_STATUS') || '';
+  esiti.versioneBackend = CODICE_BACKEND_VERSIONE;
+  Logger.log(JSON.stringify(esiti, null, 2));
+  return esiti;
+}
+
+function preparaProductionCandidate1415() {
+  return preparaProductionCandidate1416();
+}
+
+function preparaProductionCandidate1414() {
+  return preparaProductionCandidate1416();
+}
+
+function preparaProductionCandidate1413() {
+  return preparaProductionCandidate1416();
+}
+
+function preparaProductionCandidate1412() {
+  return preparaProductionCandidate1416();
+}
+
+function preparaProductionCandidate1411() {
+  return preparaProductionCandidate1416();
+}
+
+function preparaProductionCandidate1410() {
+  return preparaProductionCandidate1416();
 }
 
 // ===================== INIZIALIZZAZIONE (eseguire una sola volta) ===========
@@ -2801,8 +4482,13 @@ function onOpen() {
     .addSeparator()
     .addItem('📊 Aggiorna Dashboard generale', 'aggiornaDashboard')
     .addItem('📈 Aggiorna Dashboard Affluenza', 'aggiornaDashboardAffluenza')
-    .addItem('⏱️ Attiva aggiornamento automatico (5 min)', 'attivaAggiornamentoAutomatico')
-    .addItem('⏹️ Disattiva aggiornamento automatico', 'disattivaAggiornamentoAutomatico')
+    .addItem('⏱️ Attiva aggiornamento automatico (5 min)', 'attivaAggiornamentoAutomaticoDaMenu')
+    .addItem('⏹️ Disattiva aggiornamento automatico', 'disattivaAggiornamentoAutomaticoDaMenu')
+    .addSeparator()
+    .addItem('💾 Crea snapshot adesso', 'creaSnapshotProduzioneDaMenu')
+    .addItem('♻️ Recupera ultimo snapshot esistente', 'recuperaSnapshotEsistente1412')
+    .addItem('🛡️ Attiva snapshot automatici (60 min)', 'attivaSnapshotAutomaticoDaMenu')
+    .addItem('⏹️ Disattiva snapshot automatici', 'disattivaSnapshotAutomaticoDaMenu')
     .addSeparator()
     .addItem('📧 Configura alert email', 'configurazionEmail')
     .addSeparator()
@@ -2827,20 +4513,33 @@ function onOpen() {
 
 // ===================== AGGIORNAMENTO AUTOMATICO ========================
 
+
 function attivaAggiornamentoAutomatico() {
-  const ui = SpreadsheetApp.getUi();
-  // Rimuovo eventuali trigger esistenti per evitare duplicati
-  disattivaAggiornamentoAutomatico(true);
+  // Editor-safe: configura il trigger senza popup.
+  disattivaAggiornamentoAutomatico();
   inizializzaRevisioneDashboardAffluenza_();
-  // Creo un trigger ogni 5 minuti
+  try { riscaldaCacheLogin_(); } catch (e) { logError('attivaAggiornamentoAutomatico cache login', e); }
+
   ScriptApp.newTrigger('aggiornaDashboardSilente')
     .timeBased()
     .everyMinutes(5)
     .create();
-  ui.alert('✅ Aggiornamento automatico attivato!\n\nLa Dashboard si aggiornerà automaticamente ogni 5 minuti. Per disattivarlo usa il menu "Disattiva aggiornamento automatico".');
+
+  return { ok: true, intervalloMinuti: 5 };
 }
 
-function disattivaAggiornamentoAutomatico(silente) {
+function attivaAggiornamentoAutomaticoDaMenu() {
+  const risultato = attivaAggiornamentoAutomatico();
+  SpreadsheetApp.getUi().alert(
+    '✅ Aggiornamento automatico attivato!\n\n' +
+    'La Dashboard si aggiornerà automaticamente ogni 5 minuti. ' +
+    'Per disattivarlo usa il menu "Disattiva aggiornamento automatico".'
+  );
+  return risultato;
+}
+
+
+function disattivaAggiornamentoAutomatico() {
   const triggers = ScriptApp.getProjectTriggers();
   let rimossi = 0;
   triggers.forEach(function(t) {
@@ -2849,11 +4548,17 @@ function disattivaAggiornamentoAutomatico(silente) {
       rimossi++;
     }
   });
-  if (!silente) {
-    SpreadsheetApp.getUi().alert(rimossi > 0
+  return { ok: true, triggerRimossi: rimossi };
+}
+
+function disattivaAggiornamentoAutomaticoDaMenu() {
+  const risultato = disattivaAggiornamentoAutomatico();
+  SpreadsheetApp.getUi().alert(
+    risultato.triggerRimossi > 0
       ? '✅ Aggiornamento automatico disattivato.'
-      : 'ℹ️ Nessun aggiornamento automatico era attivo.');
-  }
+      : 'ℹ️ Nessun aggiornamento automatico era attivo.'
+  );
+  return risultato;
 }
 
 function aggiornaDashboardSilente() {
@@ -2874,6 +4579,14 @@ function aggiornaDashboardSilente() {
     controllaEInviaAlert();
   } catch (e) {
     logError('aggiornaDashboardSilente alert', e);
+  }
+
+  // Mantiene l'indice login caldo durante l'operatività senza rallentare
+  // le richieste dei rappresentanti.
+  try {
+    riscaldaCacheLogin_();
+  } catch (e) {
+    logError('aggiornaDashboardSilente cache login', e);
   }
 }
 
@@ -2943,6 +4656,7 @@ function aggiornaDashboardAffluenzaSeNecessario_() {
       'DASHBOARD_AFFLUENZA_LAST_BUILT_REVISION',
       String(revisione)
     );
+    props.setProperty('DASHBOARD_AFFLUENZA_LAST_BUILT_AT', new Date().toISOString());
     return { aggiornato: true, risultato: risultato };
   } finally {
     lock.releaseLock();
@@ -3003,8 +4717,7 @@ function controllaEInviaAlert() {
     const sezione = valoreColonna(r, idxRapp, ['Sezione']);
     const attivo = valoreColonna(r, idxRapp, ['Attivo']);
     if (!sezione) continue;
-    const isAttivo = attivo === true || String(attivo).toUpperCase() === 'TRUE';
-    if (!isAttivo) continue;
+    if (!valoreAttivo_(attivo)) continue;
     const key = String(Math.round(Number(municipio))).padStart(2,'0') + '-' + String(sezione).trim();
     if (!sezioniAttive.includes(key)) sezioniAttive.push(key);
   }
@@ -3137,7 +4850,7 @@ function mostraStatistiche() {
       const sezione = valoreColonna(r, idxRapp, ['Sezione']);
       const attivo = valoreColonna(r, idxRapp, ['Attivo']);
       if (!sezione) continue;
-      if (attivo === true || String(attivo).toUpperCase() === 'TRUE') {
+      if (valoreAttivo_(attivo)) {
         sezioniAttive.add(String(Math.round(Number(municipio))).padStart(2,'0') + '-' + String(sezione).trim());
       }
     }
@@ -3293,13 +5006,7 @@ function aggiornaDashboardInterno() {
   }
 
   function attivoDashboard_(valore) {
-    if (valore === true || valore === 1) return true;
-    const testo = String(valore || '')
-      .trim()
-      .toUpperCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '');
-    return ['TRUE', 'VERO', 'SI', 'ATTIVO', '1', 'YES'].indexOf(testo) !== -1;
+    return valoreAttivo_(valore);
   }
 
   for (let i = 1; i < rappRows.length; i++) {
@@ -3467,6 +5174,7 @@ function aggiornaDashboardInterno() {
   // Nota aggiornamento
   shDash.getRange(sezioniAssegnate.length + 4, 1).setValue('Ultimo aggiornamento: ' + new Date().toLocaleString('it-IT'));
   shDash.getRange(sezioniAssegnate.length + 4, 1).setFontColor('#999999').setFontStyle('italic');
+  PropertiesService.getScriptProperties().setProperty('DASHBOARD_GENERALE_LAST_BUILT_AT', new Date().toISOString());
 
   ss.setActiveSheet(shDash);
 }
@@ -3511,7 +5219,7 @@ function riepilogoSezioni() {
   if (shMun && shMun.getLastRow() > 1) {
     const dati = shMun.getRange(2, 1, shMun.getLastRow() - 1, 3).getValues();
     dati.forEach(function(r) {
-      if (r[2] === true || String(r[2]).toUpperCase() === 'TRUE' || String(r[2]).toUpperCase() === 'VERO') {
+      if (valoreAttivo_(r[2])) {
         municipiAttivi.push(String(r[0]).padStart(2,'0'));
       }
     });
@@ -3560,6 +5268,23 @@ function svuotaDatiTest() {
 
   if (seconda !== ui.Button.YES) return;
 
+  // La 14.1.2 non blocca più questa funzione per 6 minuti tentando una copia
+  // Drive sincrona. Per un'azione distruttiva richiede un backup COMPLETATO e
+  // recente. Se manca, accoda lo snapshot e annulla la cancellazione: l'utente
+  // potrà riprovare quando Stato Sistema mostrerà il backup come completato.
+  if (!snapshotRecenteDisponibile_(BACKUP_RECENT_FOR_DESTRUCTIVE_MS)) {
+    const prenotato = accodaSnapshotProduzione_('pre-svuota-dati');
+    ui.alert(
+      '🛡️ Snapshot di sicurezza necessario',
+      prenotato.ok
+        ? 'Ho programmato il backup completo in background. La cancellazione NON è stata eseguita.\n\n' +
+          'Attendi che Stato Sistema mostri lo snapshot come COMPLETATO, poi ripeti questa operazione.'
+        : 'La cancellazione NON è stata eseguita perché non è disponibile un backup recente e non è stato possibile programmarne uno.',
+      ui.ButtonSet.OK
+    );
+    return;
+  }
+
   const ss = getDatabaseSpreadsheet_();
   const fogli_dati = [
     FOGLI.AFFLUENZA, FOGLI.SCRUTINIO, FOGLI.VOTI_LISTE,
@@ -3580,6 +5305,14 @@ function svuotaDatiTest() {
   if (shDash) {
     ss.deleteSheet(shDash);
     cancellate++;
+  }
+
+  // La vista live non deve conservare dati appena eliminati.
+  try {
+    ricostruisciDashboardLive1417_();
+  } catch (e) {
+    marcaDashboardLiveSporca1417_(true);
+    logError('svuotaDatiTest dashboard live 14.1.7', e);
   }
 
   ui.alert(
@@ -3657,6 +5390,7 @@ function aggiornaDashboardAffluenza() {
       'DASHBOARD_AFFLUENZA_LAST_BUILT_REVISION',
       String(Number.isFinite(revisione) ? revisione : 0)
     );
+    props.setProperty('DASHBOARD_AFFLUENZA_LAST_BUILT_AT', new Date().toISOString());
 
     ui.alert(
       '✅ Dashboard Affluenza aggiornata',
@@ -4165,6 +5899,179 @@ function percentualeDashboard_(parte, totale) {
   return t > 0 ? Math.round(p / t * 1000) / 10 : '';
 }
 
+function ultimoTimestampFoglio_(sheet) {
+  if (!sheet || sheet.getLastRow() < 2) return '';
+  const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  const idx = mappaIntestazioni(headers);
+  const col = idx['timestamp'];
+  if (col === undefined) return '';
+  const valore = sheet.getRange(sheet.getLastRow(), col + 1).getValue();
+  return dataIsoDashboard_(valore);
+}
+
+function contaLogRecenti_(sheet, minuti, colonnaEsito) {
+  if (!sheet || sheet.getLastRow() < 2) return 0;
+  const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  const idx = mappaIntestazioni(headers);
+  const colTs = idx['timestamp'];
+  const colEsito = colonnaEsito ? idx[String(colonnaEsito).toLowerCase()] : undefined;
+  if (colTs === undefined) return 0;
+  const n = Math.min(250, sheet.getLastRow() - 1);
+  const righe = sheet.getRange(sheet.getLastRow() - n + 1, 1, n, sheet.getLastColumn()).getValues();
+  const soglia = Date.now() - Number(minuti || 15) * 60 * 1000;
+  let totale = 0;
+  righe.forEach(function(r) {
+    const d = r[colTs] instanceof Date ? r[colTs] : new Date(r[colTs]);
+    if (isNaN(d.getTime()) || d.getTime() < soglia) return;
+    if (colEsito !== undefined) {
+      const esito = String(r[colEsito] || '').trim().toUpperCase();
+      if (['OK', 'DUPLICATO'].indexOf(esito) !== -1) return;
+    }
+    totale++;
+  });
+  return totale;
+}
+
+function triggerAttivo_(handler) {
+  return ScriptApp.getProjectTriggers().some(function(t) { return t.getHandlerFunction() === handler; });
+}
+
+function statoSistemaDashboard_(dashboardToken) {
+  const accesso = validaTokenDashboard_(dashboardToken);
+  if (!accesso.ok) return accesso;
+
+  const cache = CacheService.getScriptCache();
+  const cacheKey = 'dashboard_system_status_1417';
+  const cached = cache.get(cacheKey);
+  if (cached) {
+    try {
+      const c = JSON.parse(cached);
+      c.sessionExpiresAt = new Date(accesso.exp).toISOString();
+      return c;
+    } catch (e) {}
+  }
+
+  const iniziato = Date.now();
+  const ss = getDatabaseSpreadsheet_();
+  const props = PropertiesService.getScriptProperties();
+  const shAff = ss.getSheetByName(FOGLI.AFFLUENZA);
+  const shScr = ss.getSheetByName(FOGLI.SCRUTINIO);
+  const shRapp = ss.getSheetByName(FOGLI.RAPPRESENTANTI);
+  const shLog = ss.getSheetByName(FOGLI.LOG);
+  const shTecnico = ss.getSheetByName(FOGLI.LOG_TECNICO);
+
+  let sezioniAttive = 0;
+  if (shRapp && shRapp.getLastRow() >= 2) {
+    const vals = shRapp.getDataRange().getValues();
+    const idx = mappaIntestazioni(vals[0]);
+    const set = {};
+    for (let i = 1; i < vals.length; i++) {
+      if (!valoreAttivo_(valoreColonna(vals[i], idx, ['Attivo']))) continue;
+      const mu = normalizzaMunicipioStorico_(valoreColonna(vals[i], idx, ['Municipio']));
+      const se = normalizzaSezione_(valoreColonna(vals[i], idx, ['Sezione']));
+      if (mu && se) set[mu + '|' + se] = true;
+    }
+    sezioniAttive = Object.keys(set).length;
+  }
+
+  const integrita = analizzaIntegritaScrutiniProduzione();
+  const dashboardTrigger = triggerAttivo_('aggiornaDashboardSilente');
+  const backupTrigger = snapshotAutomaticoAttivo_();
+  const lastSnapshot = String(props.getProperty('LAST_SNAPSHOT_AT') || '');
+  const simDbId = String(props.getProperty('ELECTION_SIMULATOR_DATABASE_ID') || '');
+  const simIsolato = !simDbId || simDbId !== String(DATABASE_SPREADSHEET_ID);
+  const errori15m = contaLogRecenti_(shLog, 15, '');
+  const rifiutati15m = contaLogRecenti_(shTecnico, 15, 'Esito');
+  const critici = [];
+  const avvisi = [];
+
+  if (APP_ENVIRONMENT !== 'production') critici.push('Ambiente backend non production.');
+  if (!integrita.ok) critici.push('Integrità scrutini da verificare.');
+  if (!simIsolato) critici.push('Archivio simulatore coincide con la produzione.');
+  if (!dashboardTrigger) avvisi.push('Aggiornamento automatico dashboard non attivo.');
+  if (!backupTrigger) avvisi.push('Snapshot automatici non attivi.');
+  if (props.getProperty('BACKUP_FOLDER_SECURITY_VERSION') !== BACKUP_FOLDER_SECURITY_VERSION) {
+    avvisi.push('La cartella backup dedicata non è ancora stata inizializzata.');
+  }
+  if (!lastSnapshot) avvisi.push('Nessuno snapshot produzione registrato.');
+  const snapshotPendingStato = snapshotPending_();
+  if (snapshotPendingStato) {
+    avvisi.push('Snapshot in background: ' + String(snapshotPendingStato.stato || 'QUEUED') + '.');
+  }
+  if (String(props.getProperty('LAST_SNAPSHOT_STATUS') || '') === 'FAILED') {
+    avvisi.push('Ultimo tentativo snapshot non completato.');
+  }
+  if (lastSnapshot) {
+    const t = Date.parse(lastSnapshot);
+    if (Number.isFinite(t) && Date.now() - t > 90 * 60 * 1000 && backupTrigger) avvisi.push('Ultimo snapshot più vecchio di 90 minuti.');
+  }
+  if (errori15m > 0) avvisi.push(errori15m + ' errori applicativi negli ultimi 15 minuti.');
+
+  const stato = critici.length ? 'critical' : (avvisi.length ? 'warning' : 'ok');
+  const risposta = {
+    ok: true,
+    stato: stato,
+    serverTime: new Date().toISOString(),
+    sessionExpiresAt: new Date(accesso.exp).toISOString(),
+    versioneBackend: CODICE_BACKEND_VERSIONE,
+    ambiente: APP_ENVIRONMENT,
+    database: { ok: true, nome: ss.getName() },
+    sezioniAttive: sezioniAttive,
+    ultimoInvioAffluenza: ultimoTimestampFoglio_(shAff),
+    ultimoScrutinio: ultimoTimestampFoglio_(shScr),
+    dashboard: {
+      triggerAttivo: dashboardTrigger,
+      ultimoAggiornamentoGenerale: props.getProperty('DASHBOARD_GENERALE_LAST_BUILT_AT') || '',
+      ultimoAggiornamentoAffluenza: props.getProperty('DASHBOARD_AFFLUENZA_LAST_BUILT_AT') || '',
+      liveReady: props.getProperty(DASHBOARD_LIVE_READY_KEY) === 'true',
+      liveDirty: props.getProperty(DASHBOARD_LIVE_DIRTY_KEY) === 'true',
+      liveBuiltAt: props.getProperty(DASHBOARD_LIVE_LAST_BUILT_KEY) || '',
+      liveRevision: Number(props.getProperty(DASHBOARD_WEB_REVISION_KEY) || '0'),
+      resultsRevision: Number(props.getProperty(DASHBOARD_RESULTS_REVISION_KEY) || '0')
+    },
+    login: {
+      cacheIndicizzata: !!props.getProperty('LOGIN_CACHE_LAST_WARM_AT'),
+      cacheRiscaldataIl: props.getProperty('LOGIN_CACHE_LAST_WARM_AT') || '',
+      revisioneRappresentanti: revisioneRappresentanti_()
+    },
+    backup: {
+      automaticoAttivo: backupTrigger,
+      ultimoSnapshot: lastSnapshot,
+      ultimoNome: props.getProperty('LAST_SNAPSHOT_NAME') || '',
+      ultimoMotivo: props.getProperty('LAST_SNAPSHOT_REASON') || '',
+      statoUltimo: props.getProperty('LAST_SNAPSHOT_STATUS') || '',
+      ultimoErrore: props.getProperty('LAST_SNAPSHOT_ERROR') || '',
+      pending: snapshotPending_(),
+      retention: BACKUP_RETENTION_COUNT,
+      ultimaRetention: props.getProperty('LAST_RETENTION_AT') || '',
+      cartellaDedicata: props.getProperty('BACKUP_FOLDER_SECURITY_VERSION') === BACKUP_FOLDER_SECURITY_VERSION,
+      cartellaCreataIl: props.getProperty('BACKUP_FOLDER_CREATED_AT') || '',
+      cooldownManualeSecondi: Math.round(DASHBOARD_SNAPSHOT_COOLDOWN_MS / 1000)
+    },
+    simulator: {
+      configurato: !!simDbId,
+      isolato: simIsolato,
+      attivo: props.getProperty('ELECTION_SIMULATOR_ACTIVE') === 'true'
+    },
+    integritaScrutini: {
+      ok: integrita.ok,
+      duplicatiAttivi: integrita.duplicatiAttivi || [],
+      righeSimulatorLegacy: integrita.righeSimulatorLegacy || []
+    },
+    log: { errori15m: errori15m, rifiutati15m: rifiutati15m },
+    productionReady: {
+      ultimoControllo: props.getProperty('PRODUCTION_READY_LAST_AT') || '',
+      ultimoEsitoOk: props.getProperty('PRODUCTION_READY_LAST_OK') === 'true',
+      erroriUltimoControllo: Number(props.getProperty('PRODUCTION_READY_LAST_ERRORS') || '0')
+    },
+    criticita: critici,
+    avvisi: avvisi,
+    durataCalcoloMs: Date.now() - iniziato
+  };
+  try { cache.put(cacheKey, JSON.stringify(risposta), 20); } catch (e) {}
+  return risposta;
+}
+
 function leggiDashboardAffluenzaWeb_(dashboardToken) {
   const accesso = validaTokenDashboard_(dashboardToken);
   if (!accesso.ok) return accesso;
@@ -4189,9 +6096,7 @@ function leggiDashboardAffluenzaWeb_(dashboardToken) {
     for (let i = 1; i < righeRap.length; i++) {
       const r = righeRap[i];
       const attivo = valoreColonna(r, idxRap, ['Attivo']);
-      const isAttivo = attivo === true ||
-        ['TRUE', 'VERO', '1'].indexOf(String(attivo).trim().toUpperCase()) !== -1;
-      if (!isAttivo) continue;
+      if (!valoreAttivo_(attivo)) continue;
 
       const municipio = normalizzaMunicipioStorico_(
         valoreColonna(r, idxRap, ['Municipio'])
@@ -4399,7 +6304,7 @@ function leggiDashboardAffluenzaWeb_(dashboardToken) {
 
   // Dettaglio limitato per la dashboard web. Nella 13.6.5 la variabile era
   // restituita senza essere definita, causando ReferenceError a runtime.
-  const scrutiniDettaglio = scrutini.slice(0, 100);
+  const scrutiniDettaglio = scrutini.slice();
 
   const listePerInvioLivello = {};
   if (shListe && shListe.getLastRow() >= 2) {
@@ -4555,4 +6460,1071 @@ function leggiDashboardAffluenzaWeb_(dashboardToken) {
   } catch (e) {}
 
   return risposta;
+}
+
+// ===================== CONTROL CENTER LIVE 14.1.7 =============================
+//
+// Questa sezione mantiene una vista tecnica compatta (una riga per sezione).
+// È la fonte di lettura veloce del Control Center. I fogli ufficiali
+// Invii Affluenza / Invii Scrutinio / Invii Voti Liste restano la fonte
+// autorevole e non vengono sostituiti.
+//
+// Regola di sicurezza:
+// - gli invii ufficiali vengono salvati per primi;
+// - la vista live viene aggiornata nello stesso lock;
+// - se l'aggiornamento live fallisce, il dato ufficiale NON viene perso:
+//   la vista viene marcata DIRTY e sarà ricostruita dai fogli ufficiali.
+
+function revisioniDashboard1417_() {
+  const props = PropertiesService.getScriptProperties();
+  return {
+    quick: Math.max(0, Number(props.getProperty(DASHBOARD_WEB_REVISION_KEY) || '0') || 0),
+    results: Math.max(0, Number(props.getProperty(DASHBOARD_RESULTS_REVISION_KEY) || '0') || 0)
+  };
+}
+
+function incrementaRevisioniDashboard1417_(includeResults) {
+  const props = PropertiesService.getScriptProperties();
+  const rev = revisioniDashboard1417_();
+  const quick = rev.quick + 1;
+  const results = includeResults ? rev.results + 1 : rev.results;
+  props.setProperty(DASHBOARD_WEB_REVISION_KEY, String(quick));
+  if (includeResults) props.setProperty(DASHBOARD_RESULTS_REVISION_KEY, String(results));
+  return { quick: quick, results: results };
+}
+
+function marcaDashboardLiveSporca1417_(includeResults) {
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty(DASHBOARD_LIVE_DIRTY_KEY, 'true');
+  if (includeResults) props.setProperty('DASHBOARD_LIVE_RESULTS_DIRTY_1417', 'true');
+}
+
+function dashboardLivePronta1417_() {
+  const props = PropertiesService.getScriptProperties();
+  if (props.getProperty(DASHBOARD_LIVE_READY_KEY) !== 'true') return false;
+  if (props.getProperty(DASHBOARD_LIVE_DIRTY_KEY) === 'true') return false;
+  const sh = getDatabaseSpreadsheet_().getSheetByName(FOGLI.DASHBOARD_LIVE);
+  return !!(sh && sh.getLastRow() >= 1 && sh.getLastColumn() >= DASHBOARD_LIVE_HEADERS_1417.length);
+}
+
+function dashboardLiveChiave1417_(municipio, sezione) {
+  return chiaveSezioneStorico_(municipio, sezione);
+}
+
+function dashboardTimestampMs1417_(value) {
+  if (value instanceof Date && !isNaN(value.getTime())) return value.getTime();
+  const d = new Date(value);
+  return isNaN(d.getTime()) ? 0 : d.getTime();
+}
+
+function dashboardLiveRigaVuota1417_(municipio, sezione, rappresentante, attivo) {
+  const row = new Array(DASHBOARD_LIVE_HEADERS_1417.length).fill('');
+  row[0] = dashboardLiveChiave1417_(municipio, sezione);
+  row[1] = normalizzaMunicipioStorico_(municipio);
+  row[2] = normalizzaSezione_(sezione);
+  row[3] = !!attivo;
+  row[4] = String(rappresentante || '').trim();
+  row[15] = '{}'; // mappa slot affluenza
+  row[28] = '[]'; // liste ultimo scrutinio
+  row[29] = 0;    // numero scrutini attivi
+  return row;
+}
+
+function dashboardLiveSheet1417_(createIfMissing) {
+  const ss = getDatabaseSpreadsheet_();
+  let sh = ss.getSheetByName(FOGLI.DASHBOARD_LIVE);
+  if (!sh && createIfMissing) {
+    sh = ss.insertSheet(FOGLI.DASHBOARD_LIVE);
+    sh.getRange(1, 1, 1, DASHBOARD_LIVE_HEADERS_1417.length)
+      .setValues([DASHBOARD_LIVE_HEADERS_1417])
+      .setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+function trovaRigaDashboardLive1417_(sheet, key) {
+  if (!sheet || !key || sheet.getLastRow() < 2) return 0;
+  const match = sheet.getRange(2, 1, sheet.getLastRow() - 1, 1)
+    .createTextFinder(String(key))
+    .matchEntireCell(true)
+    .findNext();
+  return match ? match.getRow() : 0;
+}
+
+function normalizzaListeDashboardLive1417_(liste) {
+  return (Array.isArray(liste) ? liste : [])
+    .filter(function(v) { return v && String(v.nome || '').trim(); })
+    .map(function(v) {
+      return {
+        livello: normalizzaLivelloDashboard_(v.livello),
+        nome: String(v.nome || '').trim(),
+        voti: Number(v.voti || 0)
+      };
+    });
+}
+
+function parseJsonDashboardLive1417_(raw, fallback) {
+  if (raw === null || raw === undefined || raw === '') return fallback;
+  if (typeof raw === 'object') return raw;
+  try {
+    const parsed = JSON.parse(String(raw));
+    return parsed === null || parsed === undefined ? fallback : parsed;
+  } catch (e) {
+    return fallback;
+  }
+}
+
+function contaInviiAttiviDashboardLive1417_(body, tipo) {
+  if (!dashboardLivePronta1417_()) return null;
+
+  const sh = dashboardLiveSheet1417_(false);
+  if (!sh) return null;
+  const key = dashboardLiveChiave1417_(body && body.municipio, body && body.sezione);
+  const rowNumber = trovaRigaDashboardLive1417_(sh, key);
+  if (!rowNumber) return 0;
+
+  const row = sh.getRange(rowNumber, 1, 1, DASHBOARD_LIVE_HEADERS_1417.length).getValues()[0];
+
+  if (tipo === 'affluenza') {
+    const slots = parseJsonDashboardLive1417_(row[15], {});
+    const slotKey = chiaveSlotAffluenza_(body && body.giorno, body && body.orario);
+    const item = slots && slots[slotKey];
+    if (!item) return 0;
+    if (typeof item === 'number') return Math.max(0, Number(item) || 0);
+    return Math.max(0, Number(item.count || 1) || 0);
+  }
+
+  if (tipo === 'scrutinio') {
+    const count = Number(row[29] || 0);
+    if (Number.isFinite(count) && count >= 0) return count;
+    return row[17] ? 1 : 0;
+  }
+
+  return null;
+}
+
+function aggiornaDashboardLiveAffluenza1417_(
+  body, idInvio, timestampInvio, elettori, maschi, femmine, totale, percentuale
+) {
+  if (!dashboardLivePronta1417_()) return false;
+  const sh = dashboardLiveSheet1417_(false);
+  if (!sh) return false;
+
+  const municipio = normalizzaMunicipioStorico_(body && body.municipio);
+  const sezione = normalizzaSezione_(body && body.sezione);
+  const key = dashboardLiveChiave1417_(municipio, sezione);
+  let rowNumber = trovaRigaDashboardLive1417_(sh, key);
+  let row;
+
+  if (rowNumber) {
+    row = sh.getRange(rowNumber, 1, 1, DASHBOARD_LIVE_HEADERS_1417.length).getValues()[0];
+  } else {
+    row = dashboardLiveRigaVuota1417_(municipio, sezione, body && body.rappresentante, true);
+    sh.appendRow(row);
+    rowNumber = sh.getLastRow();
+  }
+
+  row[0] = key;
+  row[1] = municipio;
+  row[2] = sezione;
+  row[3] = true;
+  if (body && body.rappresentante) row[4] = String(body.rappresentante).trim();
+  row[5] = timestampInvio;
+  row[6] = String(idInvio || '');
+  row[7] = testoSicuroFoglio_(body && body.giorno, 40);
+  row[8] = testoSicuroFoglio_(body && body.orario, 20);
+  row[9] = elettori === '' ? '' : Number(elettori);
+  row[10] = maschi === '' ? '' : Number(maschi);
+  row[11] = femmine === '' ? '' : Number(femmine);
+  row[12] = totale === '' ? '' : Number(totale);
+  row[13] = percentuale === '' ? '' : Number(percentuale);
+  row[14] = !!(body && body.correzioneDi);
+
+  const slots = parseJsonDashboardLive1417_(row[15], {});
+  const slotKey = chiaveSlotAffluenza_(body && body.giorno, body && body.orario);
+  if (slotKey && slotKey !== '|') {
+    const precedente = slots[slotKey];
+    const conteggioPrecedente = precedente && typeof precedente === 'object'
+      ? Math.max(0, Number(precedente.count || 0))
+      : Math.max(0, Number(precedente || 0));
+    slots[slotKey] = {
+      id: String(idInvio || ''),
+      count: body && body.correzioneDi ? Math.max(1, conteggioPrecedente) : 1
+    };
+  }
+  row[15] = JSON.stringify(slots);
+  row[30] = timestampInvio;
+
+  sh.getRange(rowNumber, 1, 1, DASHBOARD_LIVE_HEADERS_1417.length).setValues([row]);
+  return true;
+}
+
+function aggiornaDashboardLiveScrutinio1417_(body, idInvio, timestampInvio) {
+  if (!dashboardLivePronta1417_()) return false;
+  const sh = dashboardLiveSheet1417_(false);
+  if (!sh) return false;
+
+  const municipio = normalizzaMunicipioStorico_(body && body.municipio);
+  const sezione = normalizzaSezione_(body && body.sezione);
+  const key = dashboardLiveChiave1417_(municipio, sezione);
+  let rowNumber = trovaRigaDashboardLive1417_(sh, key);
+  let row;
+
+  if (rowNumber) {
+    row = sh.getRange(rowNumber, 1, 1, DASHBOARD_LIVE_HEADERS_1417.length).getValues()[0];
+  } else {
+    row = dashboardLiveRigaVuota1417_(municipio, sezione, body && body.rappresentante, true);
+    sh.appendRow(row);
+    rowNumber = sh.getLastRow();
+  }
+
+  const sc = body && body.schedaComune || {};
+  const sm = body && body.schedaMunicipio || {};
+
+  row[0] = key;
+  row[1] = municipio;
+  row[2] = sezione;
+  row[3] = true;
+  if (body && body.rappresentante) row[4] = String(body.rappresentante).trim();
+  row[16] = timestampInvio;
+  row[17] = String(idInvio || '');
+  row[18] = Number(body && body.elettori || 0);
+  row[19] = Number(body && body.votanti || 0);
+  row[20] = Number(sc.valide || 0);
+  row[21] = Number(sc.bianche || 0);
+  row[22] = Number(sc.nulle || 0);
+  row[23] = Number(sc.contestate || 0);
+  row[24] = Number(sm.valide || 0);
+  row[25] = Number(sm.bianche || 0);
+  row[26] = Number(sm.nulle || 0);
+  row[27] = Number(sm.contestate || 0);
+  row[28] = JSON.stringify(normalizzaListeDashboardLive1417_(body && body.liste));
+  // Una correzione sostituisce uno scrutinio attivo: se esiste già un'anomalia
+  // con più righe attive non la nascondiamo, così il controllo successivo la vede.
+  const conteggioPrecedente = Math.max(0, Number(row[29] || 0));
+  row[29] = body && body.correzioneDi ? Math.max(1, conteggioPrecedente) : 1;
+  row[30] = timestampInvio;
+
+  sh.getRange(rowNumber, 1, 1, DASHBOARD_LIVE_HEADERS_1417.length).setValues([row]);
+  return true;
+}
+
+function rigaAttivaDashboard1417_(riga, idx, sostituiti) {
+  const id = String(valoreColonna(riga, idx, ['ID Invio']) || '').trim();
+  if (!id) return false;
+  if (sostituiti && sostituiti[id]) return false;
+  const stato = String(valoreColonna(riga, idx, ['Stato']) || 'ATTIVO').trim().toUpperCase();
+  const sostituitoDa = String(valoreColonna(riga, idx, ['Sostituito Da']) || '').trim();
+  return stato !== 'SOSTITUITO' && !sostituitoDa;
+}
+
+function sostituitiDashboard1417_(valori, idx) {
+  const out = {};
+  for (let i = 1; i < (valori || []).length; i++) {
+    const precedente = String(valoreColonna(valori[i], idx, ['Correzione di']) || '').trim();
+    if (precedente) out[precedente] = true;
+  }
+  return out;
+}
+
+function ricostruisciDashboardLive1417_() {
+  const iniziato = Date.now();
+  const ss = getDatabaseSpreadsheet_();
+  const entries = {};
+
+  function ensureEntry(municipio, sezione) {
+    const mu = normalizzaMunicipioStorico_(municipio);
+    const se = normalizzaSezione_(sezione);
+    if (!mu || !se) return null;
+    const key = dashboardLiveChiave1417_(mu, se);
+    if (!entries[key]) {
+      entries[key] = {
+        key: key,
+        municipio: mu,
+        sezione: se,
+        attivo: false,
+        rappresentante: '',
+        aff: null,
+        affSlots: {},
+        scr: null,
+        scrAttivi: 0,
+        liste: []
+      };
+    }
+    return entries[key];
+  }
+
+  // 1) Sezioni attese / presidiate.
+  const shRap = ss.getSheetByName(FOGLI.RAPPRESENTANTI);
+  if (shRap && shRap.getLastRow() >= 2) {
+    const valoriRap = shRap.getDataRange().getValues();
+    const idxRap = mappaIntestazioni(valoriRap[0]);
+    for (let i = 1; i < valoriRap.length; i++) {
+      const r = valoriRap[i];
+      const municipio = normalizzaMunicipioStorico_(valoreColonna(r, idxRap, ['Municipio']));
+      const sezione = normalizzaSezione_(valoreColonna(r, idxRap, ['Sezione']));
+      if (!municipio || !sezione) continue;
+      const entry = ensureEntry(municipio, sezione);
+      if (!entry) continue;
+      if (valoreAttivo_(valoreColonna(r, idxRap, ['Attivo']))) {
+        entry.attivo = true;
+        if (!entry.rappresentante) {
+          entry.rappresentante = String(
+            valoreColonna(r, idxRap, ['Nome e Cognome', 'Nome', 'Rappresentante']) || ''
+          ).trim();
+        }
+      }
+    }
+  }
+
+  // 2) Affluenza attiva: mantiene ultimo dato per sezione e indice per slot.
+  const shAff = ss.getSheetByName(FOGLI.AFFLUENZA);
+  if (shAff && shAff.getLastRow() >= 2) {
+    const valoriAff = shAff.getDataRange().getValues();
+    const idxAff = mappaIntestazioni(valoriAff[0]);
+    const sostituitiAff = sostituitiDashboard1417_(valoriAff, idxAff);
+
+    for (let i = 1; i < valoriAff.length; i++) {
+      const r = valoriAff[i];
+      if (!rigaAttivaDashboard1417_(r, idxAff, sostituitiAff)) continue;
+
+      const municipio = normalizzaMunicipioStorico_(valoreColonna(r, idxAff, ['Municipio']));
+      const sezione = normalizzaSezione_(valoreColonna(r, idxAff, ['Sezione']));
+      const entry = ensureEntry(municipio, sezione);
+      if (!entry) continue;
+
+      const giorno = String(valoreColonna(r, idxAff, ['Giorno']) || '').trim();
+      const orario = orarioTesto_(valoreColonna(r, idxAff, ['Orario']));
+      const slotKey = chiaveSlotAffluenza_(giorno, orario);
+      const idInvio = String(valoreColonna(r, idxAff, ['ID Invio']) || '').trim();
+      const currentSlot = entry.affSlots[slotKey] || { count: 0, id: '', ts: 0 };
+      currentSlot.count += 1;
+      const ts = dashboardTimestampMs1417_(valoreColonna(r, idxAff, ['Timestamp']));
+      if (ts >= Number(currentSlot.ts || 0)) {
+        currentSlot.id = idInvio;
+        currentSlot.ts = ts;
+      }
+      entry.affSlots[slotKey] = currentSlot;
+
+      if (!entry.aff || ts >= entry.aff.ts) {
+        const elettori = numOrVuoto(valoreColonna(r, idxAff, ['Elettori']));
+        const totale = numOrVuoto(valoreColonna(r, idxAff, ['Totale']));
+        entry.aff = {
+          ts: ts,
+          timestamp: valoreColonna(r, idxAff, ['Timestamp']),
+          idInvio: idInvio,
+          giorno: giorno,
+          orario: orario,
+          elettori: elettori,
+          maschi: numOrVuoto(valoreColonna(r, idxAff, ['Maschi'])),
+          femmine: numOrVuoto(valoreColonna(r, idxAff, ['Femmine'])),
+          totale: totale,
+          percentuale: percentualeStoricoAffluenza_(
+            valoreColonna(r, idxAff, ['% Affluenza']),
+            totale,
+            elettori
+          ),
+          correzione: !!String(valoreColonna(r, idxAff, ['Correzione di']) || '').trim(),
+          rappresentante: String(valoreColonna(r, idxAff, ['Nome e Cognome', 'Rappresentante']) || '').trim()
+        };
+      }
+    }
+  }
+
+  // 3) Scrutinio attivo: mantiene ultimo dato per sezione e conta eventuali anomalie.
+  const latestScrIds = {};
+  const shScr = ss.getSheetByName(FOGLI.SCRUTINIO);
+  if (shScr && shScr.getLastRow() >= 2) {
+    const valoriScr = shScr.getDataRange().getValues();
+    const idxScr = mappaIntestazioni(valoriScr[0]);
+    const sostituitiScr = sostituitiDashboard1417_(valoriScr, idxScr);
+
+    for (let i = 1; i < valoriScr.length; i++) {
+      const r = valoriScr[i];
+      if (!rigaAttivaDashboard1417_(r, idxScr, sostituitiScr)) continue;
+
+      const municipio = normalizzaMunicipioStorico_(valoreColonna(r, idxScr, ['Municipio']));
+      const sezione = normalizzaSezione_(valoreColonna(r, idxScr, ['Sezione']));
+      const entry = ensureEntry(municipio, sezione);
+      if (!entry) continue;
+      entry.scrAttivi += 1;
+
+      const ts = dashboardTimestampMs1417_(valoreColonna(r, idxScr, ['Timestamp']));
+      if (!entry.scr || ts >= entry.scr.ts) {
+        const idInvio = String(valoreColonna(r, idxScr, ['ID Invio']) || '').trim();
+        entry.scr = {
+          ts: ts,
+          timestamp: valoreColonna(r, idxScr, ['Timestamp']),
+          idInvio: idInvio,
+          elettori: Number(valoreColonna(r, idxScr, ['Elettori']) || 0),
+          votanti: Number(valoreColonna(r, idxScr, ['Votanti']) || 0),
+          valideComune: Number(valoreColonna(r, idxScr, ['Comune - Valide']) || 0),
+          biancheComune: Number(valoreColonna(r, idxScr, ['Comune - Bianche']) || 0),
+          nulleComune: Number(valoreColonna(r, idxScr, ['Comune - Nulle']) || 0),
+          contestateComune: Number(valoreColonna(r, idxScr, ['Comune - Contestate']) || 0),
+          valideMunicipio: Number(valoreColonna(r, idxScr, ['Municipio - Valide']) || 0),
+          biancheMunicipio: Number(valoreColonna(r, idxScr, ['Municipio - Bianche']) || 0),
+          nulleMunicipio: Number(valoreColonna(r, idxScr, ['Municipio - Nulle']) || 0),
+          contestateMunicipio: Number(valoreColonna(r, idxScr, ['Municipio - Contestate']) || 0),
+          rappresentante: String(valoreColonna(r, idxScr, ['Rappresentante', 'Nome e Cognome']) || '').trim()
+        };
+      }
+    }
+
+    Object.keys(entries).forEach(function(key) {
+      const entry = entries[key];
+      if (entry && entry.scr && entry.scr.idInvio) latestScrIds[entry.scr.idInvio] = key;
+    });
+  }
+
+  // 4) Liste soltanto per lo scrutinio attivo più recente di ogni sezione.
+  const listeById = {};
+  const shListe = ss.getSheetByName(FOGLI.VOTI_LISTE);
+  if (shListe && shListe.getLastRow() >= 2 && Object.keys(latestScrIds).length) {
+    const valoriListe = shListe.getDataRange().getValues();
+    const idxListe = mappaIntestazioni(valoriListe[0]);
+    for (let i = 1; i < valoriListe.length; i++) {
+      const r = valoriListe[i];
+      const idInvio = String(valoreColonna(r, idxListe, ['ID Invio']) || '').trim();
+      if (!latestScrIds[idInvio]) continue;
+      const nome = String(valoreColonna(r, idxListe, ['Lista']) || '').trim();
+      if (!nome) continue;
+      if (!listeById[idInvio]) listeById[idInvio] = [];
+      listeById[idInvio].push({
+        livello: normalizzaLivelloDashboard_(valoreColonna(r, idxListe, ['Livello'])),
+        nome: nome,
+        voti: Number(valoreColonna(r, idxListe, ['Voti']) || 0)
+      });
+    }
+  }
+
+  const rows = Object.keys(entries).map(function(key) {
+    const entry = entries[key];
+    const row = dashboardLiveRigaVuota1417_(
+      entry.municipio, entry.sezione, entry.rappresentante, entry.attivo
+    );
+
+    if (entry.aff) {
+      row[4] = entry.aff.rappresentante || row[4];
+      row[5] = entry.aff.timestamp;
+      row[6] = entry.aff.idInvio;
+      row[7] = entry.aff.giorno;
+      row[8] = entry.aff.orario;
+      row[9] = entry.aff.elettori;
+      row[10] = entry.aff.maschi;
+      row[11] = entry.aff.femmine;
+      row[12] = entry.aff.totale;
+      row[13] = entry.aff.percentuale;
+      row[14] = entry.aff.correzione;
+    }
+
+    const slotsSerializzabili = {};
+    Object.keys(entry.affSlots || {}).forEach(function(slot) {
+      const v = entry.affSlots[slot] || {};
+      slotsSerializzabili[slot] = {
+        id: String(v.id || ''),
+        count: Math.max(0, Number(v.count || 0))
+      };
+    });
+    row[15] = JSON.stringify(slotsSerializzabili);
+
+    if (entry.scr) {
+      row[4] = entry.scr.rappresentante || row[4];
+      row[16] = entry.scr.timestamp;
+      row[17] = entry.scr.idInvio;
+      row[18] = entry.scr.elettori;
+      row[19] = entry.scr.votanti;
+      row[20] = entry.scr.valideComune;
+      row[21] = entry.scr.biancheComune;
+      row[22] = entry.scr.nulleComune;
+      row[23] = entry.scr.contestateComune;
+      row[24] = entry.scr.valideMunicipio;
+      row[25] = entry.scr.biancheMunicipio;
+      row[26] = entry.scr.nulleMunicipio;
+      row[27] = entry.scr.contestateMunicipio;
+      row[28] = JSON.stringify(listeById[entry.scr.idInvio] || []);
+    }
+    row[29] = Math.max(0, Number(entry.scrAttivi || 0));
+    row[30] = new Date();
+    return row;
+  }).sort(function(a, b) {
+    const ma = Number(a[1]) || 0, mb = Number(b[1]) || 0;
+    if (ma !== mb) return ma - mb;
+    const sa = Number(a[2]), sb = Number(b[2]);
+    if (Number.isFinite(sa) && Number.isFinite(sb) && sa !== sb) return sa - sb;
+    return String(a[2]).localeCompare(String(b[2]));
+  });
+
+  const shLive = dashboardLiveSheet1417_(true);
+  shLive.clearContents();
+  shLive.getRange(1, 1, 1, DASHBOARD_LIVE_HEADERS_1417.length)
+    .setValues([DASHBOARD_LIVE_HEADERS_1417])
+    .setFontWeight('bold');
+  if (rows.length) {
+    shLive.getRange(2, 1, rows.length, DASHBOARD_LIVE_HEADERS_1417.length).setValues(rows);
+  }
+  shLive.setFrozenRows(1);
+
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty(DASHBOARD_LIVE_READY_KEY, 'true');
+  props.setProperty(DASHBOARD_LIVE_DIRTY_KEY, 'false');
+  props.setProperty('DASHBOARD_LIVE_RESULTS_DIRTY_1417', 'false');
+  props.setProperty(DASHBOARD_LIVE_LAST_BUILT_KEY, new Date().toISOString());
+
+  const rev = incrementaRevisioniDashboard1417_(true);
+  SpreadsheetApp.flush();
+
+  return {
+    ok: true,
+    righe: rows.length,
+    revisioneQuick: rev.quick,
+    revisioneRisultati: rev.results,
+    durataMs: Date.now() - iniziato,
+    versioneBackend: CODICE_BACKEND_VERSIONE
+  };
+}
+
+function assicuraDashboardLivePronta1417_() {
+  if (dashboardLivePronta1417_()) return { ok: true, rebuilt: false };
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) {
+    return {
+      ok: false,
+      code: 'DASHBOARD_UPDATING',
+      error: 'Dati in aggiornamento. Riprova tra pochi secondi.'
+    };
+  }
+
+  try {
+    if (dashboardLivePronta1417_()) return { ok: true, rebuilt: false };
+    const rebuilt = ricostruisciDashboardLive1417_();
+    return { ok: true, rebuilt: true, dettaglio: rebuilt };
+  } catch (e) {
+    marcaDashboardLiveSporca1417_(true);
+    return errorePubblicoInterno_('assicuraDashboardLivePronta1417_', e);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function preparaProduzione1418() {
+  const iniziato = Date.now();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const ss = getDatabaseSpreadsheet_();
+    const migrazione = {};
+    migrazione[FOGLI.AFFLUENZA] = assicuraStatiCorrezioni_(ss.getSheetByName(FOGLI.AFFLUENZA));
+    migrazione[FOGLI.SCRUTINIO] = assicuraStatiCorrezioni_(ss.getSheetByName(FOGLI.SCRUTINIO));
+
+    const live = ricostruisciDashboardLive1417_();
+    const guardie = ricostruisciGuardieAttive1418_();
+
+    let loginCache = null;
+    try { loginCache = riscaldaCacheLogin_(); } catch (e) {
+      loginCache = { ok: false, error: String(e && e.message ? e.message : e) };
+    }
+
+    const risultato = {
+      ok: true,
+      versioneBackend: CODICE_BACKEND_VERSIONE,
+      ambiente: APP_ENVIRONMENT,
+      migrazioneCorrezioni: migrazione,
+      dashboardLive: live,
+      guardieAttive: guardie,
+      cacheLogin: loginCache,
+      durataMs: Date.now() - iniziato
+    };
+    Logger.log(JSON.stringify(risultato, null, 2));
+    console.log(JSON.stringify(risultato));
+    return risultato;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function preparaProduzione1417() {
+  return preparaProduzione1418();
+}
+
+function preparaProduzione1419() {
+  return preparaProduzione1418();
+}
+
+function preparaProduzione14110() {
+  return preparaProduzione1418();
+}
+
+function ricostruisciDashboardLive1417() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    return ricostruisciDashboardLive1417_();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function leggiDashboardLiveRows1417_() {
+  const sh = dashboardLiveSheet1417_(false);
+  if (!sh || sh.getLastRow() < 2) return [];
+  const values = sh.getRange(
+    2, 1, sh.getLastRow() - 1, DASHBOARD_LIVE_HEADERS_1417.length
+  ).getValues();
+  return values;
+}
+
+function recordAffluenzaDaLive1417_(r) {
+  if (!r || !r[5]) return null;
+  return {
+    idInvio: String(r[6] || ''),
+    timestamp: dataIsoDashboard_(r[5]),
+    municipio: normalizzaMunicipioStorico_(r[1]),
+    municipioNome: NOMI_MUNICIPI[normalizzaMunicipioStorico_(r[1])] || ('Municipio ' + normalizzaMunicipioStorico_(r[1])),
+    sezione: normalizzaSezione_(r[2]),
+    giorno: String(r[7] || ''),
+    orario: orarioTesto_(r[8]),
+    elettori: numOrVuoto(r[9]),
+    maschi: numOrVuoto(r[10]),
+    femmine: numOrVuoto(r[11]),
+    totale: numOrVuoto(r[12]),
+    percentuale: numOrVuoto(r[13]),
+    rappresentante: String(r[4] || ''),
+    correzione: valoreAttivo_(r[14])
+  };
+}
+
+function recordScrutinioDaLive1417_(r) {
+  if (!r || !r[16] || !r[17]) return null;
+  return {
+    idInvio: String(r[17] || ''),
+    timestamp: dataIsoDashboard_(r[16]),
+    municipio: normalizzaMunicipioStorico_(r[1]),
+    municipioNome: NOMI_MUNICIPI[normalizzaMunicipioStorico_(r[1])] || ('Municipio ' + normalizzaMunicipioStorico_(r[1])),
+    sezione: normalizzaSezione_(r[2]),
+    elettori: Number(r[18] || 0),
+    votanti: Number(r[19] || 0),
+    valideComune: Number(r[20] || 0),
+    biancheComune: Number(r[21] || 0),
+    nulleComune: Number(r[22] || 0),
+    contestateComune: Number(r[23] || 0),
+    valideMunicipio: Number(r[24] || 0),
+    biancheMunicipio: Number(r[25] || 0),
+    nulleMunicipio: Number(r[26] || 0),
+    contestateMunicipio: Number(r[27] || 0),
+    stato: 'ATTIVO'
+  };
+}
+
+function costruisciDashboardQuick1417_(accesso) {
+  const iniziato = Date.now();
+  const props = PropertiesService.getScriptProperties();
+  const rev = revisioniDashboard1417_();
+  const rows = leggiDashboardLiveRows1417_();
+
+  const expected = [];
+  const sezioni = [];
+  const scrutini = [];
+
+  rows.forEach(function(r) {
+    const municipio = normalizzaMunicipioStorico_(r[1]);
+    const sezione = normalizzaSezione_(r[2]);
+    if (!municipio || !sezione) return;
+
+    if (valoreAttivo_(r[3])) {
+      expected.push({
+        municipio: municipio,
+        municipioNome: NOMI_MUNICIPI[municipio] || ('Municipio ' + municipio),
+        sezione: sezione
+      });
+    }
+
+    const aff = recordAffluenzaDaLive1417_(r);
+    if (aff) sezioni.push(aff);
+    const scr = recordScrutinioDaLive1417_(r);
+    if (scr) scrutini.push(scr);
+  });
+
+  sezioni.sort(function(a, b) {
+    return String(a.timestamp) < String(b.timestamp) ? 1 : -1;
+  });
+  scrutini.sort(function(a, b) {
+    return String(a.timestamp) < String(b.timestamp) ? 1 : -1;
+  });
+
+  const affByKey = {};
+  sezioni.forEach(function(r) {
+    affByKey[chiaveSezioneStorico_(r.municipio, r.sezione)] = r;
+  });
+
+  const mancanti = expected.filter(function(s) {
+    return !affByKey[chiaveSezioneStorico_(s.municipio, s.sezione)];
+  });
+
+  const perMunicipioMap = {};
+  sezioni.forEach(function(r) {
+    const m = perMunicipioMap[r.municipio] || {
+      municipio: r.municipio,
+      municipioNome: r.municipioNome,
+      sezioniRicevute: 0,
+      sezioniAttese: 0,
+      elettori: 0,
+      maschi: 0,
+      femmine: 0,
+      totale: 0
+    };
+    m.sezioniRicevute++;
+    m.elettori += Number(r.elettori || 0);
+    m.maschi += Number(r.maschi || 0);
+    m.femmine += Number(r.femmine || 0);
+    m.totale += Number(r.totale || 0);
+    perMunicipioMap[r.municipio] = m;
+  });
+
+  expected.forEach(function(s) {
+    const m = perMunicipioMap[s.municipio] || {
+      municipio: s.municipio,
+      municipioNome: s.municipioNome,
+      sezioniRicevute: 0,
+      sezioniAttese: 0,
+      elettori: 0,
+      maschi: 0,
+      femmine: 0,
+      totale: 0
+    };
+    m.sezioniAttese++;
+    perMunicipioMap[s.municipio] = m;
+  });
+
+  const perMunicipio = Object.keys(perMunicipioMap).sort().map(function(key) {
+    const m = perMunicipioMap[key];
+    m.sezioniMancanti = Math.max(0, Number(m.sezioniAttese || 0) - Number(m.sezioniRicevute || 0));
+    m.percentuale = percentualeDashboard_(m.totale, m.elettori);
+    return m;
+  });
+
+  const totali = sezioni.reduce(function(a, r) {
+    a.elettori += Number(r.elettori || 0);
+    a.maschi += Number(r.maschi || 0);
+    a.femmine += Number(r.femmine || 0);
+    a.totale += Number(r.totale || 0);
+    return a;
+  }, { elettori: 0, maschi: 0, femmine: 0, totale: 0 });
+  totali.percentuale = percentualeDashboard_(totali.totale, totali.elettori);
+
+  return {
+    ok: true,
+    serverTime: new Date().toISOString(),
+    sessionExpiresAt: new Date(accesso.exp).toISOString(),
+    versioneBackend: CODICE_BACKEND_VERSIONE,
+    source: 'dashboard-live-1417',
+    dataRevision: rev.quick,
+    resultsRevision: rev.results,
+    liveBuiltAt: props.getProperty(DASHBOARD_LIVE_LAST_BUILT_KEY) || '',
+    totali: totali,
+    sezioniAttese: expected.length,
+    sezioniRicevute: sezioni.length,
+    sezioniMancanti: mancanti.length,
+    perMunicipio: perMunicipio,
+    sezioni: sezioni,
+    mancanti: mancanti,
+    ultimiInvii: sezioni.slice(0, 100),
+    // Lo stato scrutinio serve subito a mappa, sezioni e KPI; non è limitato a 100.
+    scrutiniDettaglio: scrutini,
+    risultatiListe: [],
+    riepilogoFdi: {},
+    resultsLoaded: false,
+    durataCalcoloMs: Date.now() - iniziato
+  };
+}
+
+function leggiDashboardRevisionWeb1417_(dashboardToken) {
+  const accesso = validaTokenDashboard_(dashboardToken);
+  if (!accesso.ok) return accesso;
+  const props = PropertiesService.getScriptProperties();
+  const rev = revisioniDashboard1417_();
+  return {
+    ok: true,
+    serverTime: new Date().toISOString(),
+    sessionExpiresAt: new Date(accesso.exp).toISOString(),
+    versioneBackend: CODICE_BACKEND_VERSIONE,
+    dataRevision: rev.quick,
+    resultsRevision: rev.results,
+    liveReady: props.getProperty(DASHBOARD_LIVE_READY_KEY) === 'true',
+    liveDirty: props.getProperty(DASHBOARD_LIVE_DIRTY_KEY) === 'true'
+  };
+}
+
+function leggiDashboardQuickWeb1417_(dashboardToken) {
+  const accesso = validaTokenDashboard_(dashboardToken);
+  if (!accesso.ok) return accesso;
+
+  const pronto = assicuraDashboardLivePronta1417_();
+  if (!pronto.ok) return pronto;
+
+  const rev = revisioniDashboard1417_();
+  const cache = CacheService.getScriptCache();
+  const cacheKey = DASHBOARD_QUICK_CACHE_PREFIX + rev.quick;
+  const cached = cache.get(cacheKey);
+  if (cached) {
+    try {
+      const out = JSON.parse(cached);
+      out.sessionExpiresAt = new Date(accesso.exp).toISOString();
+      out.serverTime = new Date().toISOString();
+      return out;
+    } catch (e) {}
+  }
+
+  const risposta = costruisciDashboardQuick1417_(accesso);
+  const cacheValue = Object.assign({}, risposta);
+  delete cacheValue.sessionExpiresAt;
+  try {
+    cache.put(cacheKey, JSON.stringify(cacheValue), DASHBOARD_LIVE_CACHE_SECONDS);
+  } catch (e) {}
+  return risposta;
+}
+
+function costruisciDashboardResults1417_(accesso) {
+  const iniziato = Date.now();
+  const rev = revisioniDashboard1417_();
+  const rows = leggiDashboardLiveRows1417_();
+
+  const scrutiniDettaglio = [];
+  const risultatiListe = [];
+
+  rows.forEach(function(r) {
+    const scr = recordScrutinioDaLive1417_(r);
+    if (!scr) return;
+    scrutiniDettaglio.push(scr);
+
+    const listeRaw = parseJsonDashboardLive1417_(r[28], []);
+    const listeNormalizzate = normalizzaListeDashboardLive1417_(listeRaw);
+    const perLivello = { Comune: [], Municipio: [] };
+
+    listeNormalizzate.forEach(function(l) {
+      const livello = normalizzaLivelloDashboard_(l.livello);
+      if (!perLivello[livello]) perLivello[livello] = [];
+      perLivello[livello].push({
+        nome: l.nome,
+        voti: Number(l.voti || 0),
+        isFdi: isListaFdiDashboard_(l.nome)
+      });
+    });
+
+    ['Comune', 'Municipio'].forEach(function(livello) {
+      const liste = (perLivello[livello] || []).slice()
+        .sort(function(a, b) { return b.voti - a.voti; });
+      if (!liste.length) return;
+
+      const fdiVoti = liste.reduce(function(somma, l) {
+        return somma + (l.isFdi ? Number(l.voti || 0) : 0);
+      }, 0);
+      const totaleListe = liste.reduce(function(somma, l) {
+        return somma + Number(l.voti || 0);
+      }, 0);
+      const validiDichiarati = livello === 'Comune'
+        ? Number(scr.valideComune || 0)
+        : Number(scr.valideMunicipio || 0);
+      const votiValidi = validiDichiarati > 0 ? validiDichiarati : totaleListe;
+      const altriVoti = Math.max(0, totaleListe - fdiVoti);
+      const posizioneFdi = fdiVoti > 0
+        ? 1 + liste.filter(function(l) { return !l.isFdi && l.voti > fdiVoti; }).length
+        : '';
+      const primoAltro = liste.filter(function(l) { return !l.isFdi; })[0] || null;
+
+      risultatiListe.push({
+        idInvio: scr.idInvio,
+        timestamp: scr.timestamp,
+        municipio: scr.municipio,
+        municipioNome: scr.municipioNome,
+        sezione: scr.sezione,
+        livello: livello,
+        elettori: scr.elettori,
+        votanti: scr.votanti,
+        votiValidi: votiValidi,
+        totaleVotiListe: totaleListe,
+        fdiVoti: fdiVoti,
+        altriVoti: altriVoti,
+        fdiSuValidi: percentualeDashboard_(fdiVoti, votiValidi),
+        fdiSuVotanti: percentualeDashboard_(fdiVoti, scr.votanti),
+        fdiSuIscritti: percentualeDashboard_(fdiVoti, scr.elettori),
+        posizioneFdi: posizioneFdi,
+        primoPartito: liste[0] ? liste[0].nome : '',
+        primoPartitoVoti: liste[0] ? liste[0].voti : 0,
+        primoAltroPartito: primoAltro ? primoAltro.nome : '',
+        primoAltroVoti: primoAltro ? primoAltro.voti : 0,
+        distaccoPrimoAltro: primoAltro ? fdiVoti - primoAltro.voti : fdiVoti,
+        liste: liste.map(function(l) {
+          return {
+            nome: l.nome,
+            voti: l.voti,
+            percentuale: percentualeDashboard_(l.voti, votiValidi),
+            isFdi: l.isFdi
+          };
+        })
+      });
+    });
+  });
+
+  scrutiniDettaglio.sort(function(a, b) {
+    return String(a.timestamp) < String(b.timestamp) ? 1 : -1;
+  });
+  risultatiListe.sort(function(a, b) {
+    if (a.municipio !== b.municipio) return String(a.municipio).localeCompare(String(b.municipio));
+    const sa = Number(a.sezione), sb = Number(b.sezione);
+    if (Number.isFinite(sa) && Number.isFinite(sb) && sa !== sb) return sa - sb;
+    if (a.sezione !== b.sezione) return String(a.sezione).localeCompare(String(b.sezione));
+    return a.livello.localeCompare(b.livello);
+  });
+
+  const riepilogoFdi = {};
+  risultatiListe.forEach(function(r) {
+    const key = r.livello;
+    const agg = riepilogoFdi[key] || {
+      livello: r.livello,
+      sezioniScrutinate: 0,
+      elettori: 0,
+      votanti: 0,
+      votiValidi: 0,
+      fdiVoti: 0,
+      altriVoti: 0,
+      sezioniPrimoPartito: 0
+    };
+    agg.sezioniScrutinate++;
+    agg.elettori += Number(r.elettori || 0);
+    agg.votanti += Number(r.votanti || 0);
+    agg.votiValidi += Number(r.votiValidi || 0);
+    agg.fdiVoti += Number(r.fdiVoti || 0);
+    agg.altriVoti += Number(r.altriVoti || 0);
+    if (r.posizioneFdi === 1) agg.sezioniPrimoPartito++;
+    riepilogoFdi[key] = agg;
+  });
+
+  Object.keys(riepilogoFdi).forEach(function(key) {
+    const agg = riepilogoFdi[key];
+    agg.fdiSuValidi = percentualeDashboard_(agg.fdiVoti, agg.votiValidi);
+    agg.fdiSuVotanti = percentualeDashboard_(agg.fdiVoti, agg.votanti);
+    agg.fdiSuIscritti = percentualeDashboard_(agg.fdiVoti, agg.elettori);
+  });
+
+  return {
+    ok: true,
+    serverTime: new Date().toISOString(),
+    sessionExpiresAt: new Date(accesso.exp).toISOString(),
+    versioneBackend: CODICE_BACKEND_VERSIONE,
+    source: 'dashboard-live-results-1417',
+    resultsRevision: rev.results,
+    scrutiniDettaglio: scrutiniDettaglio,
+    risultatiListe: risultatiListe,
+    riepilogoFdi: riepilogoFdi,
+    configurazioneFdi: {
+      proprietaPersonalizzazione: 'DASHBOARD_FDI_LIST_NAMES',
+      livelli: ['Comune', 'Municipio']
+    },
+    resultsLoaded: true,
+    durataCalcoloMs: Date.now() - iniziato
+  };
+}
+
+function leggiDashboardResultsWeb1417_(dashboardToken) {
+  const accesso = validaTokenDashboard_(dashboardToken);
+  if (!accesso.ok) return accesso;
+
+  const pronto = assicuraDashboardLivePronta1417_();
+  if (!pronto.ok) return pronto;
+
+  const rev = revisioniDashboard1417_();
+  const cache = CacheService.getScriptCache();
+  const cacheKey = DASHBOARD_RESULTS_CACHE_PREFIX + rev.results;
+  const cached = cache.get(cacheKey);
+  if (cached) {
+    try {
+      const out = JSON.parse(cached);
+      out.sessionExpiresAt = new Date(accesso.exp).toISOString();
+      out.serverTime = new Date().toISOString();
+      return out;
+    } catch (e) {}
+  }
+
+  const risposta = costruisciDashboardResults1417_(accesso);
+  const cacheValue = Object.assign({}, risposta);
+  delete cacheValue.sessionExpiresAt;
+  try {
+    cache.put(cacheKey, JSON.stringify(cacheValue), DASHBOARD_LIVE_CACHE_SECONDS);
+  } catch (e) {}
+  return risposta;
+}
+
+function leggiDashboardCompatWeb1417_(dashboardToken) {
+  const quick = leggiDashboardQuickWeb1417_(dashboardToken);
+  if (!quick || !quick.ok) return quick;
+
+  const results = leggiDashboardResultsWeb1417_(dashboardToken);
+  if (!results || !results.ok) return results;
+
+  return Object.assign({}, quick, {
+    serverTime: new Date().toISOString(),
+    risultatiListe: results.risultatiListe || [],
+    scrutiniDettaglio: results.scrutiniDettaglio || quick.scrutiniDettaglio || [],
+    riepilogoFdi: results.riepilogoFdi || {},
+    configurazioneFdi: results.configurazioneFdi || {},
+    resultsRevision: results.resultsRevision,
+    resultsLoaded: true,
+    source: 'dashboard-live-compat-1417'
+  });
+}
+
+
+function statoDashboardLive1417() {
+  const props = PropertiesService.getScriptProperties();
+  const sh = getDatabaseSpreadsheet_().getSheetByName(FOGLI.DASHBOARD_LIVE);
+  const rev = revisioniDashboard1417_();
+  const risultato = {
+    ok: props.getProperty(DASHBOARD_LIVE_READY_KEY) === 'true' &&
+        props.getProperty(DASHBOARD_LIVE_DIRTY_KEY) !== 'true' &&
+        !!sh,
+    versioneBackend: CODICE_BACKEND_VERSIONE,
+    ambiente: APP_ENVIRONMENT,
+    ready: props.getProperty(DASHBOARD_LIVE_READY_KEY) === 'true',
+    dirty: props.getProperty(DASHBOARD_LIVE_DIRTY_KEY) === 'true',
+    lastBuiltAt: props.getProperty(DASHBOARD_LIVE_LAST_BUILT_KEY) || '',
+    righe: sh ? Math.max(0, sh.getLastRow() - 1) : 0,
+    revisioneQuick: rev.quick,
+    revisioneRisultati: rev.results
+  };
+  Logger.log(JSON.stringify(risultato, null, 2));
+  console.log(JSON.stringify(risultato));
+  return risultato;
+}
+
+function testPrestazioniDashboardLive1417() {
+  const pronto = assicuraDashboardLivePronta1417_();
+  if (!pronto.ok) {
+    Logger.log(JSON.stringify(pronto, null, 2));
+    console.log(JSON.stringify(pronto));
+    return pronto;
+  }
+  const accessoFittizio = { ok: true, exp: Date.now() + 60 * 60 * 1000 };
+
+  const t0 = Date.now();
+  const quick = costruisciDashboardQuick1417_(accessoFittizio);
+  const t1 = Date.now();
+  const results = costruisciDashboardResults1417_(accessoFittizio);
+  const t2 = Date.now();
+
+  const risultato = {
+    ok: true,
+    versioneBackend: CODICE_BACKEND_VERSIONE,
+    quickMs: t1 - t0,
+    resultsMs: t2 - t1,
+    totaleMs: t2 - t0,
+    sezioniAffluenza: (quick.sezioni || []).length,
+    scrutini: (results.scrutiniDettaglio || []).length,
+    risultatiListe: (results.risultatiListe || []).length
+  };
+  Logger.log(JSON.stringify(risultato, null, 2));
+  console.log(JSON.stringify(risultato));
+  return risultato;
 }

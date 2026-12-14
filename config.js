@@ -8,8 +8,8 @@ if (window.top !== window.self) {
 }
 
 window.SEGGI_CONFIG = Object.freeze({
-  appVersion: '14.1.11',
-  buildDate: '2026-09-28',
+  appVersion: '14.2.0',
+  buildDate: '2026-12-14',
   environment: 'production',
   latestVersionUrl: 'build-info.json',
   appName: 'SeggioLink Roma',

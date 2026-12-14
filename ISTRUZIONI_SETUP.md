@@ -1,3 +1,5 @@
+> ✅ **Backend ufficiale (dal 14-12-2026):** `Code.gs` in questo pacchetto = produzione 14.1.10 + patch 14.1.11 (solo campo `livello`, vedi `backend/MODIFICHE_Code_14.1.11.diff`). L'originale di produzione è in `backend/Code.gs.PRODUZIONE-14.1.10.original`. Dopo ogni modifica: Distribuisci → Gestisci implementazioni → Modifica → Nuova versione (l'indirizzo non cambia).
+
 # Rete Seggi FdI — Guida alla messa online
 
 Questa guida è per **chi cura il coordinamento centrale**, non per i rappresentanti di lista (per loro c'è un messaggio pronto in fondo, da copiare e incollare). Non servono competenze di programmazione: sono tutti passaggi di "copia, incolla, clicca" su siti Google e GitHub che già conosci o sono semplicissimi da capire.

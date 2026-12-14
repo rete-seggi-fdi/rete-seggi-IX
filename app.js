@@ -200,7 +200,7 @@
 // ---------------------------------------------------------------------
 const RUNTIME_CONFIG = window.SEGGI_CONFIG || {};
 const BACKEND_URL = String(RUNTIME_CONFIG.backendUrl || '').trim();
-const APP_VERSION = String(RUNTIME_CONFIG.appVersion || '14.1.6');
+const APP_VERSION = String(RUNTIME_CONFIG.appVersion || '14.2.0');
 const REQUEST_TIMEOUT_MS = Number(RUNTIME_CONFIG.requestTimeoutMs || 60000);
 const LOGIN_TIMEOUT_MS = Math.min(30000, Math.max(6000, REQUEST_TIMEOUT_MS));
 const API_CLIENT = window.SeggioAPI ? window.SeggioAPI.create({ backendUrl: BACKEND_URL, timeoutMs: REQUEST_TIMEOUT_MS }) : null;
@@ -236,6 +236,7 @@ const LS = {
   DEVICE_CHECK_VERSION: 'rs_device_check_version',
   ACCESSIBILITY: 'rs_accessibility_mode',
   LAST_MESSAGE_CHECK: 'rs_last_message_check',
+  QUARANTENA: 'rs_quarantena',
 };
 
 let STATE = {
@@ -308,7 +309,7 @@ async function ownerIdDaCodice(codice) {
 function chiaveStorageEffettiva(key) {
   const owner = ownerStorageId();
   const scoped = key === LS.PERSONA || key === LS.SEGGI || key === LS.SEGGIO_ATTIVO || key === LS.DATA_REVISION ||
-    key === LS.QUEUE_AFF || key === LS.QUEUE_SCR || key === LS.MESSAGGI || String(key).indexOf('rs_scrutinio_draft_') === 0;
+    key === LS.QUEUE_AFF || key === LS.QUEUE_SCR || key === LS.MESSAGGI || key === LS.QUARANTENA || String(key).indexOf('rs_scrutinio_draft_') === 0;
   return scoped ? key + '::' + (owner || 'nessun-utente') : key;
 }
 
@@ -348,10 +349,23 @@ function rimuoviBozzeScrutinioLocali(ownerSpecifico) {
     .forEach((key) => localStorage.removeItem(key));
 }
 
+// Gli invii NON ancora confermati dal server non vengono mai cancellati: finiscono in
+// "quarantena" (isolati, mai inviati in automatico) e l'utente decide cosa farne.
+// Le bozze dello scrutinio non vengono toccate. Restituisce il numero di invii messi da parte.
 function pulisciDatiOperativiLocali() {
+  const daParte = [];
+  [[LS.QUEUE_AFF, 'affluenza'], [LS.QUEUE_SCR, 'scrutinio']].forEach(([key, tipo]) => {
+    loadJSON(key, []).forEach((it) => {
+      if (it && it.status !== QUEUE_STATUS.CONFIRMED) daParte.push({ tipo, messoDaParteIl: new Date().toISOString(), invio: it });
+    });
+  });
+  if (daParte.length && !saveJSON(LS.QUARANTENA, loadJSON(LS.QUARANTENA, []).concat(daParte))) {
+    // Non riesco a metterli al sicuro: non cancello niente.
+    return -1;
+  }
   removeJSON(LS.QUEUE_AFF);
   removeJSON(LS.QUEUE_SCR);
-  rimuoviBozzeScrutinioLocali(ownerStorageId());
+  return daParte.length;
 }
 
 function migraStorageSicurezza() {
@@ -380,9 +394,15 @@ function gestisciRevisioneDati(revisione) {
     return false;
   }
   if (String(precedente) === nuova) return false;
-  pulisciDatiOperativiLocali();
+  const messiDaParte = pulisciDatiOperativiLocali();
+  if (messiDaParte < 0) {
+    setTimeout(() => showToast('Il coordinamento ha azzerato i dati di prova, ma il telefono non ha spazio per riallinearsi: i tuoi invii sono rimasti al sicuro.', 8000), 0);
+    return false;
+  }
   saveJSON(LS.DATA_REVISION, nuova);
-  setTimeout(() => showToast('Il coordinamento ha azzerato i dati di prova. Lo storico del telefono è stato riallineato.', 6000), 0);
+  setTimeout(() => showToast(messiDaParte
+    ? 'Il coordinamento ha azzerato i dati di prova. ' + messiDaParte + (messiDaParte === 1 ? ' invio non ricevuto è stato conservato' : ' invii non ricevuti sono stati conservati') + ' in “Stato invii”: non vengono inviati in automatico.'
+    : 'Il coordinamento ha azzerato i dati di prova. Lo storico del telefono è stato riallineato.', 9000), 0);
   return true;
 }
 
@@ -852,6 +872,7 @@ async function arricchisciSeggiDopoLogin(assegnazioni, ownerAtteso) {
 }
 
 function sincronizzazioniPostLoginInBackground() {
+  avviaSincronizzazioneAutomatica();
   // Nessuna richiesta extra viene fatta prima del login. Solo dopo che
   // l'autenticazione è riuscita aggiorniamo anche la configurazione ufficiale.
   aggiornaConfigInBackground().catch(() => {});
@@ -987,6 +1008,7 @@ function chiudiModalLogout() {
 }
 
 function finalizzaLogoutLocale_() {
+  fermaSincronizzazioneAutomatica();
   if (STATE.profile && timerBozzaScrutinio) salvaBozzaScrutinio(false, 'bozza');
   clearTimeout(timerBozzaScrutinio);
   timerBozzaScrutinio = null;
@@ -1766,6 +1788,27 @@ function impostaModalitaAffluenza(modo) {
   aggiornaTotaleAffluenza();
 }
 
+// L'affluenza è cumulativa: un orario successivo non può avere meno votanti di uno precedente.
+function controlloCoerenzaOrari_(totale, giorno, orario, escludiId) {
+  const orari = orariAffluenza();
+  const idx = (g, o) => orari.findIndex((x) => x.giorno === g && x.orario === o);
+  const mio = idx(giorno, orario);
+  if (mio === -1 || totale === null) return '';
+  const sostituiti = idsSostituiti(LS.QUEUE_AFF);
+  let errore = '';
+  loadJSON(LS.QUEUE_AFF, []).forEach((it) => {
+    const p = it && it.payload;
+    if (!p || it.idInvio === escludiId || sostituiti.has(it.idInvio)) return;
+    if (p.municipio !== STATE.profile.municipio || p.sezione !== STATE.profile.sezione) return;
+    const altro = idx(p.giorno, p.orario);
+    const t = Number(p.totale);
+    if (altro === -1 || !Number.isFinite(t) || altro === mio) return;
+    if (altro < mio && totale < t) errore = 'Il totale (' + totale + ') è inferiore a quello già inserito per un orario precedente (' + p.orario + ': ' + t + '). L’affluenza non può diminuire.';
+    if (altro > mio && totale > t) errore = 'Il totale (' + totale + ') è superiore a quello già inserito per un orario successivo (' + p.orario + ': ' + t + '). Controlla i numeri.';
+  });
+  return errore;
+}
+
 function totaleAffluenzaCorrente() {
   if (modalitaAffluenzaCorrente === 'rapido') return numOr0($('#affTotaleVotanti').value);
   return numOr0($('#affMaschi').value) + numOr0($('#affFemmine').value);
@@ -1876,6 +1919,8 @@ async function onInviaAffluenza() {
   if (totale === null) errori.push('Inserisci votanti usando numeri interi uguali o maggiori di zero.');
   if (STATE.profile.elettori && totale !== null && totale > STATE.profile.elettori) errori.push('I votanti non possono superare gli elettori iscritti.');
   if (correzioneAffluenzaId && !$('#affMotivoCorrezione').value.trim()) errori.push('Indica il motivo della correzione.');
+  const incoerenza = controlloCoerenzaOrari_(totale, affluenzaCorrente.giorno, affluenzaCorrente.orario, tentativoAffluenzaDaSostituireId || correzioneAffluenzaId);
+  if (incoerenza) errori.push(incoerenza);
 
   const precedenti = loadJSON(LS.QUEUE_AFF, []).filter((it) =>
     it.payload.municipio === STATE.profile.municipio && it.payload.sezione === STATE.profile.sezione &&
@@ -1966,7 +2011,40 @@ function renderTabellaAffluenza() {
   });
 }
 
-function correggiAffluenza(idInvio) {
+// Un invio con esito incerto (rete caduta durante l'invio) potrebbe essere già stato
+// registrato dal coordinamento. Prima di lasciarlo modificare lo si riconcilia con il server:
+// se c'è, diventa "ricevuto" e si può solo correggere (tracciato); se non c'è, si può modificare.
+function invioEsitoIncerto_(it) {
+  return !!it && it.status !== QUEUE_STATUS.CONFIRMED && (it.esitoIncerto === true || (it.status === QUEUE_STATUS.SENDING && !sincronizzazioneInCorso));
+}
+
+async function riconciliaInvioIncerto_(queueKey, idInvio) {
+  const prima = trovaItem(queueKey, idInvio);
+  if (!invioEsitoIncerto_(prima)) return true;
+  if (!navigator.onLine || !sessionToken()) {
+    showToast('Prima di modificare questo invio devo verificare cosa ha già ricevuto il coordinamento: serve connessione e accesso attivo.', 7000);
+    return false;
+  }
+  showToast('Verifico cosa ha già ricevuto il coordinamento…', 4000);
+  if (sincronizzazioneInCorso) { showToast('Sincronizzazione in corso: riprova tra qualche secondo.', 4500); return false; }
+  const ok = await sincronizzaStoricoDaServer(true);
+  if (!ok) { showToast('Non riesco a verificare adesso cosa ha ricevuto il coordinamento. Riprova con una connessione migliore.', 7000); return false; }
+  const dopo = trovaItem(queueKey, idInvio);
+  if (!dopo) return false;
+  if (dopo.status === QUEUE_STATUS.CONFIRMED) {
+    showToast('Il coordinamento aveva già ricevuto questo invio: ora puoi solo correggerlo, con una correzione tracciata.', 8000);
+  } else {
+    // Il server non lo ha: è sicuro modificarlo mantenendo lo stesso ID.
+    const coda = loadJSON(queueKey, []);
+    const stored = coda.find((x) => x.idInvio === idInvio);
+    if (stored) { stored.esitoIncerto = false; saveJSON(queueKey, coda); }
+  }
+  renderTabellaInvii(); renderTabellaAffluenza(); aggiornaBadgeScrutinio(); aggiornaPulsanteCorrezioneScrutinio(); aggiornaBadgeInCoda();
+  return true;
+}
+
+async function correggiAffluenza(idInvio) {
+  if (!(await riconciliaInvioIncerto_(LS.QUEUE_AFF, idInvio))) return;
   const item = trovaItem(LS.QUEUE_AFF, idInvio);
   if (!item || !item.payload) return;
   const p = item.payload;
@@ -2000,6 +2078,14 @@ function statoPillHtml(status) {
 
 // ---------------------------- SCRUTINIO ---------------------------------
 function renderScrutinioListeECandidati() {
+  // Un aggiornamento della configurazione ridisegna i campi: i valori già digitati vanno conservati.
+  const chiave = (inp) => inp.id.slice(0, inp.id.lastIndexOf('_')) + '|' + inp.dataset.nome;
+  const prima = new Map($all('input[data-nome]').map((inp) => [chiave(inp), inp.value]));
+  renderScrutinioListeECandidatiBase_();
+  $all('input[data-nome]').forEach((inp) => { const k = chiave(inp); if (prima.has(k)) inp.value = prima.get(k); });
+}
+
+function renderScrutinioListeECandidatiBase_() {
   renderDynList('#sindaciContainer', sindaci(), 'si');
   renderDynList('#presidentiContainer', presidentiMunicipioAttuale(), 'pr');
   renderDynList('#listeCapitolinaContainer', listeCapitolina(), 'lc');
@@ -2059,6 +2145,8 @@ function raccogliScrutinio() {
       liste: leggiDynList('lm'), preferenze: leggiDynList('pm'),
     },
     note: $('#scNote').value.trim(),
+    sindaci: leggiDynList('si'),
+    presidenti: leggiDynList('pr'),
   };
 }
 
@@ -2184,7 +2272,8 @@ function bozzaHaContenuto(p) {
     p.municipio && p.municipio.bianche, p.municipio && p.municipio.nulle, p.municipio && p.municipio.contestate];
   return base.some((v) => numOr0(v) > 0) || !!String(p.note || '').trim() ||
     sommaVoci(p.comune && p.comune.liste) > 0 || sommaVoci(p.comune && p.comune.preferenze) > 0 ||
-    sommaVoci(p.municipio && p.municipio.liste) > 0 || sommaVoci(p.municipio && p.municipio.preferenze) > 0;
+    sommaVoci(p.municipio && p.municipio.liste) > 0 || sommaVoci(p.municipio && p.municipio.preferenze) > 0 ||
+    sommaVoci(p.sindaci) > 0 || sommaVoci(p.presidenti) > 0;
 }
 
 function aggiornaStatoBozzaScrutinio(stato, dataIso) {
@@ -2270,6 +2359,9 @@ function caricaBozzaScrutinio() {
   impostaDynPerNome('lm', bozza.municipio && bozza.municipio.liste || []);
   impostaDynPerNome('pc', bozza.comune && bozza.comune.preferenze || []);
   impostaDynPerNome('pm', bozza.municipio && bozza.municipio.preferenze || []);
+  // Le bozze precedenti alla 14.2.0 non contenevano sindaci/presidenti: in quel caso non si toccano i campi.
+  if (Array.isArray(bozza.sindaci)) impostaDynPerNome('si', bozza.sindaci);
+  if (Array.isArray(bozza.presidenti)) impostaDynPerNome('pr', bozza.presidenti);
   caricamentoBozzaInCorso = false;
   const statoVisuale = documento.stato === 'sincronizzato' ? 'sent' : documento.stato === 'in_coda' ? 'queued' : documento.stato === 'errore' ? 'error' : 'saved';
   aggiornaStatoBozzaScrutinio(statoVisuale, documento.stato === 'sincronizzato' ? documento.sincronizzatoIl : documento.salvataIl);
@@ -2504,7 +2596,9 @@ function impostaDynPerNome(prefix, valori, campoNome) {
   $all('[id^="' + prefix + '_"]').forEach((inp) => { inp.value = mappa.get(inp.dataset.nome) ?? 0; });
 }
 
-function correggiUltimoScrutinio() {
+async function correggiUltimoScrutinio() {
+  const daVerificare = ultimoScrutinioAttivo();
+  if (daVerificare && !(await riconciliaInvioIncerto_(LS.QUEUE_SCR, daVerificare.idInvio))) return;
   const item = ultimoScrutinioAttivo();
   if (!item) return;
   const p = item.payload;
@@ -2718,6 +2812,7 @@ function sostituisciInvioInCoda(queueKey, idInvio, payload) {
   item.ultimoTentativo = null;
   item.ultimoErrore = '';
   item.codiceErrore = '';
+  item.esitoIncerto = false;
   item.sincronizzatoIl = null;
   item.rispostaServer = null;
   return saveJSON(queueKey, coda);
@@ -2757,7 +2852,7 @@ function salvaItemInCoda_(queueKey, item, firmaPayload) {
   const stored = coda.find((x) => x && x.idInvio === item.idInvio);
   if (!stored) return false;
   if (firmaPayload && JSON.stringify(stored.payload) !== firmaPayload) return false;
-  ['status', 'tentativi', 'ultimoTentativo', 'ultimoErrore', 'codiceErrore', 'sincronizzatoIl', 'rispostaServer', 'payload']
+  ['status', 'tentativi', 'ultimoTentativo', 'ultimoErrore', 'codiceErrore', 'sincronizzatoIl', 'rispostaServer', 'payload', 'esitoIncerto']
     .forEach((k) => { if (item[k] !== undefined) stored[k] = item[k]; });
   return saveJSON(queueKey, coda);
 }
@@ -2778,12 +2873,14 @@ async function provaSvuotaCode() {
         // L'utente può correggere il tentativo oppure usare “Invia come nuovo”.
         if (item.status === QUEUE_STATUS.ACTION_REQUIRED && ['CORRECTION_TARGET_NOT_FOUND', 'CORRECTION_NOT_ALLOWED', 'ALREADY_SUPERSEDED', 'ACTIVE_SCRUTINY_EXISTS', 'MULTIPLE_ACTIVE_SCRUTINIES', 'INVALID_DATA'].includes(item.codiceErrore)) continue;
         item.status = QUEUE_STATUS.SENDING; item.ultimoTentativo = new Date().toISOString(); cambiato = true;
+        item.esitoIncerto = true; // finché non arriva una risposta certa, il server potrebbe aver già ricevuto il dato
         const firmaPayload = JSON.stringify(item.payload);
         salvaItemInCoda_(queueKey, item, firmaPayload);
         aggiornaBadgeInCoda();
         try {
           const risposta = await inviaAlBackend(item.payload);
           item.status = QUEUE_STATUS.CONFIRMED;
+          item.esitoIncerto = false;
           item.sincronizzatoIl = new Date().toISOString();
           item.ultimoErrore = '';
 
@@ -2828,6 +2925,7 @@ async function provaSvuotaCode() {
         } catch (e) {
           if (e && erroreRichiedeNuovoLogin(e.code)) {
             item.status = QUEUE_STATUS.LOCAL;
+            item.esitoIncerto = false; // rifiutato prima di essere elaborato
             item.ultimoErrore = 'Sessione da rinnovare prima della sincronizzazione.';
             item.codiceErrore = e.code;
             salvaItemInCoda_(queueKey, item, firmaPayload);
@@ -2837,6 +2935,8 @@ async function provaSvuotaCode() {
           }
           const codiceErrore = e && e.code ? String(e.code) : '';
           const temporaneo = ['', 'NETWORK_ERROR', 'NETWORK_TIMEOUT', 'BUSY', 'INTERNAL_ERROR', 'INVALID_SERVER_RESPONSE', 'UNKNOWN_ACTION'].includes(codiceErrore);
+          // Risposta certa del server (rifiuto/occupato) = non ricevuto. Rete, timeout o risposta illeggibile = esito incerto.
+          item.esitoIncerto = ['', 'NETWORK_ERROR', 'NETWORK_TIMEOUT', 'INVALID_SERVER_RESPONSE', 'INTERNAL_ERROR'].includes(codiceErrore);
           item.status = temporaneo ? QUEUE_STATUS.LOCAL : QUEUE_STATUS.ACTION_REQUIRED;
           item.tentativi = (item.tentativi || 0) + 1;
           item.ultimoErrore = messaggioErroreUtente(e, temporaneo ? 'Invio temporaneamente non riuscito' : 'Invio da controllare');
@@ -2911,7 +3011,36 @@ function aggiornaRiepilogoSincronizzazione() {
   box.replaceChildren(strong, span);
 }
 
+function renderQuarantena() {
+  const box = $('#quarantenaBox');
+  if (!box) return;
+  const q = loadJSON(LS.QUARANTENA, []);
+  box.hidden = !q.length;
+  const testo = $('#quarantenaTesto');
+  if (testo) testo.textContent = q.length
+    ? q.length + (q.length === 1 ? ' invio non ricevuto è stato messo da parte' : ' invii non ricevuti sono stati messi da parte') + ' dopo l’azzeramento dei dati di prova. Non vengono inviati in automatico. Copiali se servono, poi eliminali.'
+    : '';
+}
+
+async function copiaQuarantena() {
+  const q = loadJSON(LS.QUARANTENA, []);
+  const righe = q.map((x) => JSON.stringify({ tipo: x.tipo, messoDaParteIl: x.messoDaParteIl, dati: x.invio && x.invio.payload }));
+  await copiaNegliAppunti(righe.join('\n'));
+  showToast('Dati copiati negli appunti.');
+}
+
+function eliminaQuarantena() {
+  apriConfermaAzione({
+    kicker: 'Invii messi da parte',
+    titolo: 'Eliminare gli invii messi da parte?',
+    testo: 'Verranno cancellati dal telefono gli invii non ricevuti dopo l’azzeramento dei dati di prova. L’operazione non si può annullare.',
+    conferma: 'Elimina',
+    onConfirm: () => { removeJSON(LS.QUARANTENA); renderQuarantena(); showToast('Invii messi da parte eliminati.'); },
+  });
+}
+
 function renderTabellaInvii() {
+  renderQuarantena();
   aggiornaRiepilogoSincronizzazione();
   const tbody = $('#tabellaInvii tbody');
   tbody.innerHTML = '';
@@ -3621,6 +3750,8 @@ async function avvia() {
     const storicoOk = await sincronizzaStoricoDaServer(true);
     showToast(storicoOk ? 'Invii e storico aggiornati dal coordinamento.' : 'Invii locali verificati, ma non riesco ad aggiornare lo storico.', 4500);
   });
+  $('#btnCopiaQuarantena').addEventListener('click', copiaQuarantena);
+  $('#btnEliminaQuarantena').addEventListener('click', eliminaQuarantena);
   $('#btnCondividi').addEventListener('click', onCondividi);
   $('#btnShareWhatsApp').addEventListener('click', condividiConWhatsApp);
   $('#btnShareSms').addEventListener('click', condividiConSms);
@@ -3682,14 +3813,40 @@ async function avvia() {
   }
 
   aggiornaConfigInBackground().catch(() => {});
-  provaSvuotaCode().then(() => sincronizzaStoricoDaServer(true));
-  setInterval(provaSvuotaCode, 45000); // riprova periodica in background, utile su connessioni instabili
+  avviaSincronizzazioneAutomatica();
+}
+
+// Sincronizzazione automatica: parte sia all'avvio con sessione valida sia dopo il login
+// (prima partiva solo nel primo caso). Idempotente: i timer vengono sempre riarmati una volta.
+let codaTimer = null;
+let ascoltatoriSincronizzazioneRegistrati = false;
+
+function controlloImmediatoInvii() {
+  if (!STATE.profile || !sessionToken()) return;
+  provaSvuotaCode().then(() => sincronizzaStoricoDaServer(true)).catch(() => {});
+}
+
+function avviaSincronizzazioneAutomatica() {
+  if (!ascoltatoriSincronizzazioneRegistrati) {
+    ascoltatoriSincronizzazioneRegistrati = true;
+    window.addEventListener('pagehide', () => {
+      if (STATE.profile && timerBozzaScrutinio) salvaBozzaScrutinio(false, 'bozza');
+    });
+    // Ritorno dall'app in background o riapertura da cache: controllo immediato.
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') controlloImmediatoInvii(); });
+    window.addEventListener('pageshow', (e) => { if (e.persisted) controlloImmediatoInvii(); });
+  }
+  clearInterval(codaTimer);
+  codaTimer = setInterval(() => { provaSvuotaCode(); }, 45000);
   const intervalloMessaggi = Math.max(60, Number(impostazione('INTERVALLO_MESSAGGI_SECONDI', '120')) || 120) * 1000;
   clearInterval(messaggiTimer);
   messaggiTimer = setInterval(() => caricaMessaggi(true), intervalloMessaggi);
-  window.addEventListener('pagehide', () => {
-    if (STATE.profile && timerBozzaScrutinio) salvaBozzaScrutinio(false, 'bozza');
-  });
+  controlloImmediatoInvii();
+}
+
+function fermaSincronizzazioneAutomatica() {
+  clearInterval(codaTimer); codaTimer = null;
+  clearInterval(messaggiTimer); messaggiTimer = null;
 }
 
 // Compatibilità: chi aveva già usato l'app prima dell'aggiornamento multi-seggio
