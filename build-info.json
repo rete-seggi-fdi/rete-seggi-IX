@@ -1,10 +1,10 @@
 {
-  "version": "14.2.0",
-  "latestVersion": "14.2.0",
+  "version": "14.2.2",
+  "latestVersion": "14.2.2",
   "minimumVersion": "14.0.7",
   "buildDate": "2026-12-14",
   "name": "SeggioLink Roma",
-  "controlCenterVersion": "14.1.9",
+  "controlCenterVersion": "14.1.12",
   "backendVersion": "14.1.10-scrutiny-lock-retry-production",
   "channel": "production-candidate-reliability",
   "notes": "14.2.0 Reliability: invii non confermati mai cancellati (quarantena), riconciliazione con il server degli invii a esito incerto, sincronizzazione automatica dopo il login, bozze complete (sindaci/presidenti), Leaflet in locale."

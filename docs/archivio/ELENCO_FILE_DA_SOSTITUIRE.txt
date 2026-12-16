@@ -1,0 +1,23 @@
+SEGGIOLINK 14.1.6 — FILE GITHUB
+
+app.js
+config.js
+index.html
+styles.css
+control-center.html
+control-center.js
+control-center.css
+dashboard.html
+dashboard.js
+dashboard.css
+report-finale.html
+report-finale.js
+report-finale.css
+service-worker.js
+manifest.json
+build-info.json
+frame-guard.js
+worker.js
+cloudflare/src/worker.js
+
+PUBBLICARE SOLO DOPO continuitaStorico.ok=true E TEST DINAMICO POSITIVO.

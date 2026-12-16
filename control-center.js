@@ -119,8 +119,20 @@ async function login(password){
   return x;
 }
 function validateRegistry(data){if(!data||typeof data!=='object'||!Array.isArray(data.sezioni))throw new Error('Archivio sezioni non valido.');const rows=data.sezioni.filter(x=>x&&x.sezione&&x.indirizzo).map(x=>({...x,sezione:normSection(x.sezione),numeroVie:Number(x.numeroVie||((x.vieAssegnate||[]).length)),vieAssegnate:Array.isArray(x.vieAssegnate)?x.vieAssegnate:[]}));if(!rows.length)throw new Error('Archivio sezioni vuoto.');const plessi=new Set(rows.map(x=>String(x.indirizzo).trim()+'|'+String(x.cap||'').trim()));return {...data,sezioni:rows,sezioniTotali:rows.length,plessiTotali:Number(data.plessiTotali||plessi.size)}}
-async function loadRegistry(){const url='data/sezioni-ix-control.json?v=1420';const r=await fetch(url,{cache:'force-cache'});if(!r.ok)throw new Error('Archivio sezioni non raggiungibile ('+r.status+').');registry=validateRegistry(await r.json())}
-async function loadGeoPlessi(){const url='data/plessi-ix-geocodificati.json?v=1417';const r=await fetch(url,{cache:'force-cache'});if(!r.ok)throw new Error('Archivio geografico non raggiungibile ('+r.status+').');const data=await r.json();if(!data||!Array.isArray(data.plessi))throw new Error('Archivio geografico non valido.');const validi=data.plessi.filter(p=>Number.isFinite(Number(p.lat))&&Number.isFinite(Number(p.lng))&&Number(p.lat)!==0&&Number(p.lng)!==0);if(!validi.length)throw new Error('Nessun plesso geocodificato disponibile.');geoPlessi={...data,plessi:validi,plessiGeocodificati:validi.length}}
+let storicoIx=null;
+async function loadStorico(){try{const r=await fetch('data/storico-ix.json?v=1412b');if(r.ok){storicoIx=(await r.json()).sezioni||{}}}catch(e){console.warn('Storico non disponibile',e)}}
+function hasCoord_(p){return p&&p.lat!=null&&p.lng!=null&&Number.isFinite(Number(p.lat))&&Number.isFinite(Number(p.lng))&&Number(p.lat)!==0&&Number(p.lng)!==0}
+function pc_(v){return v==null?'n/d':Number(v).toFixed(2).replace('.',',')+'%'}
+function storicoRighe_(sec){const d=storicoIx&&storicoIx[String(Number(sec))];if(!d)return null;const r=d.ref||{},p=d.pol22;const out=[];
+  if(r.si!=null){out.push('Sì: '+pc_(r.si));out.push('No: '+pc_(r.no));out.push('Schede bianche: '+(r.bianche??'n/d'));out.push('Schede nulle: '+(r.nulle??'n/d'))}
+  if(r.aff15!=null)out.push('Affluenza - Lunedì ore 15: '+pc_(r.aff15));
+  if(p)out.push('(Risultati Politiche 2022, CDX: '+pc_(p.cdx)+', CSX+M5S: '+pc_(p.csx)+')');
+  return out.length?out:null}
+function storicoHtml_(sec,conTitolo){const rr=storicoRighe_(sec);if(!rr)return '';return `<div class="storico-sez">${conTitolo?`<b>SEZIONE ${esc(String(sec))}</b><br>`:''}${rr.map(esc).join('<br>')}</div>`}
+let elettoriRif=null;
+async function loadElettoriRif(){try{const r=await fetch('data/elettori-ix.json?v=1412b');if(r.ok)elettoriRif=((await r.json()).sezioni)||{}}catch(e){console.warn('Elettori di riferimento non disponibili',e)}}
+async function loadRegistry(){const url='data/sezioni-ix-control.json?v=1412b';const r=await fetch(url,{cache:'force-cache'});if(!r.ok)throw new Error('Archivio sezioni non raggiungibile ('+r.status+').');registry=validateRegistry(await r.json())}
+async function loadGeoPlessi(){const url='data/plessi-ix-geocodificati.json?v=1412b';const r=await fetch(url,{cache:'force-cache'});if(!r.ok)throw new Error('Archivio geografico non raggiungibile ('+r.status+').');const data=await r.json();if(!data||!Array.isArray(data.plessi))throw new Error('Archivio geografico non valido.');const validi=data.plessi.filter(p=>Number.isFinite(Number(p.lat))&&Number.isFinite(Number(p.lng))&&Number(p.lat)!==0&&Number(p.lng)!==0);if(!validi.length)throw new Error('Nessun plesso geocodificato disponibile.');geoPlessi={...data,plessi:validi,plessiGeocodificati:validi.length}}
 
 function rebuildRegistryIndex(){
   registryBySection=new Map();
@@ -200,7 +212,7 @@ function prepareMapLayout(){
     list.style.padding='2px 4px 8px 2px';
   }
   const version=[...document.querySelectorAll('small,.brand-subtitle')].find(x=>/CONTROL CENTER/i.test(x.textContent||''));
-  if(version)version.textContent='CONTROL CENTER 14.1.9';
+  if(version)version.textContent='CONTROL CENTER 14.1.12';
   return {layout,aside,list,staticPanel};
 }
 function ensureMapContainer(){
@@ -259,7 +271,7 @@ async function ensureGeoReady(){
 }
 function mapPlessoBounds(){
   return (geoPlessi.plessi||[])
-    .filter(p=>Number.isFinite(Number(p.lat))&&Number.isFinite(Number(p.lng)))
+    .filter(hasCoord_)
     .map(p=>[Number(p.lat),Number(p.lng)]);
 }
 function fitMapToPlessi(){
@@ -382,12 +394,12 @@ async function renderGeoMap(){
   mapMarkers.forEach(m=>m.remove());
   mapMarkers=[];
   const bounds=[];
-  geoPlessi.plessi.forEach(p=>{
+  geoPlessi.plessi.filter(hasCoord_).forEach(p=>{
     const cls=statusForPlesso(p);
     const sez=(p.sezioni||[]).map(normSection).filter(Boolean);
     const marker=L.marker([Number(p.lat),Number(p.lng)],{icon:markerIcon(cls),title:p.indirizzo}).addTo(mapInstance);
     const navUrl='https://www.google.com/maps/dir/?api=1&destination='+encodeURIComponent(Number(p.lat)+','+Number(p.lng));
-    marker.bindPopup(`<div class="map-popup"><strong>${esc(p.id)} · ${esc(p.indirizzo)}</strong><br><small>${esc(p.cap||'')} ${esc(p.comune||'Roma')}</small><p><b>Sezioni:</b> ${sez.map(esc).join(', ')||'—'}</p><a href="${navUrl}" target="_blank" rel="noopener">Apri indicazioni</a></div>`);
+    marker.bindPopup(()=>`<div class="map-popup"><strong>${esc(p.id)} · ${esc(p.indirizzo)}</strong><br><small>${esc(p.cap||'')} ${esc(p.comune||'Roma')}</small><p><b>Sezioni:</b> ${sez.map(esc).join(', ')||'—'}</p>${storicoIx?`<details class="storico-det"><summary>Dati storici per sezione</summary>${sez.map(x=>storicoHtml_(x,true)).join('')}</details>`:''}<a href="${navUrl}" target="_blank" rel="noopener">Apri indicazioni</a></div>`);
     marker._seggiSections=new Set(sez);
     marker._seggiPlesso=p;
     mapMarkers.push(marker);
@@ -747,9 +759,12 @@ function openSection(section){
 
   const usaScrutinio=Boolean(scrutinio&&elettoriScrutinio>0);
   const votantiFinali=usaScrutinio?votantiScrutinio:Number(aff?.totale||comune?.votanti||0);
+  const elettoriRiferimentoSez=Number(elettoriRif&&elettoriRif[String(Number(sec))])||0;
+  const percRegistrata=(aff&&aff.percentuale!==undefined&&aff.percentuale!==null&&aff.percentuale!=='')?Number(aff.percentuale):NaN;
+  const usaStima=!usaScrutinio&&!(percRegistrata>0)&&votantiFinali>0&&elettoriRiferimentoSez>0;
   const affluenzaFinale=usaScrutinio
     ?(votantiScrutinio/elettoriScrutinio*100)
-    :aff?.percentuale;
+    :(usaStima?(votantiFinali/elettoriRiferimentoSez*100):aff?.percentuale);
 
   /*
    * Il backend può creare record riepilogativi con fdiVoti=0 anche quando
@@ -770,10 +785,12 @@ function openSection(section){
     <h2>Sezione ${esc(sec||section)}</h2>
     <p><strong>${esc(reg?.indirizzo||'Indirizzo non disponibile')}</strong><br>${esc(reg?.cap||'')}</p>
 
+    ${storicoRighe_(sec)?`<div class="storico-box"><small><b>Dati storici (non in tempo reale)</b></small><br>${storicoRighe_(sec).map(esc).join('<br>')}</div>`:''}
     <div class="report-grid">
       <div class="report-stat">
         <span>${usaScrutinio?'Affluenza finale':'Affluenza'}</span>
         <strong>${pct(affluenzaFinale)}</strong>
+        ${usaStima?`<small>Stima su ${fmt(elettoriRiferimentoSez)} elettori (referendum 2026): la sezione non ha indicato gli elettori</small>`:((!usaScrutinio&&votantiFinali>0&&!(Number(affluenzaFinale)>0))?'<small>Percentuale non calcolabile: elettori non disponibili</small>':'')}
       </div>
 
       <div class="report-stat">
@@ -1144,6 +1161,8 @@ document.addEventListener('click',async e=>{
     $('#sectionSearch').value='';
     $('#mapSearch').value='';
     await loadRegistry();
+    loadElettoriRif();
+    loadStorico();
     rebuildRegistryIndex();
     if(live)renderAll();
     // Precaricamento non bloccante: quando l'utente apre la mappa, dati

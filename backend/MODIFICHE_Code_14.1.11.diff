@@ -1,0 +1,34 @@
+19c19
+< const CODICE_BACKEND_VERSIONE = '14.1.10-scrutiny-lock-retry-production';
+---
+> const CODICE_BACKEND_VERSIONE = '14.1.11-livello-hardening-production';
+143a144,149
+> /** 14.1.11: scrive sul foglio solo "Comune" o "Municipio" (mai testo libero del client). */
+> function livelloSicuroFoglio_(valore) {
+>   const l = normalizzaLivelloDashboard_(valore);
+>   return (l === 'Comune' || l === 'Municipio') ? l : '';
+> }
+> 
+2502c2508
+<         l.livello || '',
+---
+>         livelloSicuroFoglio_(l.livello),
+2520c2526
+<         p.livello || '',
+---
+>         livelloSicuroFoglio_(p.livello),
+2593,2594c2599,2601
+<     const livello = String(voce.livello || '').trim().toLowerCase();
+<     const chiave = livello + '|' + nome.toLowerCase();
+---
+>     // 14.1.11: livello e nome si confrontano normalizzati ("Lista-A" = "lista a", "Comune" = "capitolina").
+>     const livello = normalizzaLivelloDashboard_(voce.livello).toLowerCase();
+>     const chiave = livello + '|' + normalizzaNomeListaDashboard_(nome);
+2726c2733
+<   const sommaListeComune = (body.liste || []).filter(function(v) { return String(v.livello || '').toLowerCase() === 'comune'; })
+---
+>   const sommaListeComune = (body.liste || []).filter(function(v) { return normalizzaLivelloDashboard_(v.livello) === 'Comune'; })
+2728c2735
+<   const sommaListeMunicipio = (body.liste || []).filter(function(v) { return String(v.livello || '').toLowerCase() === 'municipio'; })
+---
+>   const sommaListeMunicipio = (body.liste || []).filter(function(v) { return normalizzaLivelloDashboard_(v.livello) === 'Municipio'; })

@@ -497,7 +497,7 @@ window.addEventListener('offline', () => { aggiornaStatoConnessione(); renderNot
 async function caricaDatiMunicipio(mu) {
   const cacheKey = LS.MUN_DATA(mu);
   try {
-    const res = await fetch('data/municipio-' + mu + '.json', { cache: 'force-cache' });
+    const res = await fetch('data/municipio-' + mu + '.json?v=1422', { cache: 'force-cache' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     saveJSON(cacheKey, data);
@@ -1404,6 +1404,7 @@ function popolaSelectSeggioAttivo() {
 
 function onCambiaSeggioAttivo() {
   apriSeggio($('#selectSeggioAttivo').value);
+  applicaElettoriRiferimento_();
 }
 
 // =======================================================================
@@ -1428,6 +1429,7 @@ function mostraDashboard() {
   renderAffluenza();
   renderScrutinioListeECandidati();
   caricaBozzaScrutinio();
+  caricaElettoriRiferimento();
   renderTabellaInvii();
   aggiornaBadgeInCoda();
   aggiornaPulsanteCorrezioneScrutinio();
@@ -1442,9 +1444,56 @@ function mostraDashboard() {
   // Il controllo dispositivo resta disponibile su richiesta dell'utente.
 }
 
+// Elettori di riferimento: stima per sezione ricavata dai dati ufficiali del referendum 22-23/03/2026.
+// Serve solo quando il rappresentante non ha indicato gli elettori: resta sempre modificabile.
+let ELETTORI_RIFERIMENTO = null;
+
+function elettoriRiferimentoPer_(municipio, sezione) {
+  if (String(municipio) !== '09' || !ELETTORI_RIFERIMENTO) return 0;
+  return Number(ELETTORI_RIFERIMENTO[String(Number(sezione))]) || 0;
+}
+
+function applicaElettoriRiferimento_() {
+  let cambiato = false;
+  (STATE.seggi || []).forEach((seg) => {
+    if (Number(seg.elettori) > 0) return;
+    const n = elettoriRiferimentoPer_(seg.municipio, seg.sezione);
+    if (n) { seg.elettori = n; seg.elettoriStima = true; cambiato = true; }
+  });
+  if (STATE.profile && !(Number(STATE.profile.elettori) > 0)) {
+    const n = elettoriRiferimentoPer_(STATE.profile.municipio, STATE.profile.sezione);
+    if (n) { STATE.profile.elettori = n; STATE.profile.elettoriStima = true; cambiato = true; }
+  }
+  if (cambiato) {
+    saveJSON(LS.SEGGI, STATE.seggi);
+    if (STATE.profile) {
+      renderElettoriBanner();
+      renderAffluenza();
+      const scElettori = $('#scElettori');
+      if (scElettori && !scElettori.value && STATE.profile.elettori) scElettori.value = STATE.profile.elettori;
+    }
+  }
+  return cambiato;
+}
+
+async function caricaElettoriRiferimento() {
+  try {
+    if (!ELETTORI_RIFERIMENTO) {
+      const r = await fetch('data/elettori-ix.json?v=1422');
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const d = await r.json();
+      ELETTORI_RIFERIMENTO = (d && d.sezioni) || {};
+      saveJSON('rs_elettori_rif', ELETTORI_RIFERIMENTO);
+    }
+  } catch (e) {
+    ELETTORI_RIFERIMENTO = loadJSON('rs_elettori_rif', null); // copia salvata (uso offline)
+  }
+  return ELETTORI_RIFERIMENTO ? applicaElettoriRiferimento_() : false;
+}
+
 function renderElettoriBanner() {
   const el = STATE.profile.elettori;
-  $('#elettoriValore').textContent = el ? el : 'non indicati';
+  $('#elettoriValore').textContent = el ? (el + (STATE.profile.elettoriStima ? ' (stima)' : '')) : 'non indicati';
   $('#elettoriBanner').classList.toggle('warnings', !el);
   $('#btnModificaElettori').textContent = el ? 'modifica' : 'imposta';
   renderHomeDashboard();
@@ -1635,9 +1684,11 @@ function salvaElettoriDaModal() {
   }
 
   STATE.profile.elettori = n;
+  STATE.profile.elettoriStima = false;
   const seg = trovaSeggio(STATE.seggioAttivoId);
   if (seg) {
     seg.elettori = n;
+    seg.elettoriStima = false;
     saveJSON(LS.SEGGI, STATE.seggi);
   }
 

@@ -7,7 +7,7 @@
    Le richieste verso il backend (Apps Script, altro dominio) non vengono
    mai intercettate: passano sempre direttamente alla rete. */
 
-const VERSIONE = 'seggiolink-v14.2.0-reliability';
+const VERSIONE = 'seggiolink-v14.2.2-sezioni176';
 const CACHE_SHELL = 'shell-' + VERSIONE;
 const CACHE_DATI = 'dati-' + VERSIONE;
 
@@ -21,6 +21,8 @@ const FILE_APP = [
   './manifest.json',
   './data/indice-sezioni.json',
   './data/municipio-09.json',
+  './data/elettori-ix.json',
+  './data/storico-ix.json',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/apple-touch-icon.png',
