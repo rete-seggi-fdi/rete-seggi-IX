@@ -129,6 +129,79 @@ function storicoRighe_(sec){const d=storicoIx&&storicoIx[String(Number(sec))];if
   if(p)out.push('(Risultati Politiche 2022, CDX: '+pc_(p.cdx)+', CSX+M5S: '+pc_(p.csx)+')');
   return out.length?out:null}
 function storicoHtml_(sec,conTitolo){const rr=storicoRighe_(sec);if(!rr)return '';return `<div class="storico-sez">${conTitolo?`<b>SEZIONE ${esc(String(sec))}</b><br>`:''}${rr.map(esc).join('<br>')}</div>`}
+
+/* ===== Dove sei forte (Control Center 14.3) ===== */
+const cand={scala:'seggio',ordine:'forte',candidato:''};
+function themeApply_(t){document.documentElement.dataset.theme=t;const b=document.getElementById('themeBtn');if(b)b.textContent=t==='dark'?'☀':'☾'}
+function themeInit_(){let t='dark';try{t=localStorage.getItem('cc_theme')||'dark'}catch(e){}themeApply_(t==='light'?'light':'dark')}
+function themeToggle_(){const t=document.documentElement.dataset.theme==='light'?'dark':'light';themeApply_(t);try{localStorage.setItem('cc_theme',t)}catch(e){}}
+themeInit_();
+function candRighe_(){const lv=$('#candLivello')?.value||'Comune';return (live?.preferenzeCandidati||[]).filter(r=>r.livello===lv&&(!r.municipio||String(r.municipio)==='09')&&Number(r.voti)>=0)}
+function candGruppi_(righe,scala){
+  const gruppi=new Map();
+  righe.forEach(r=>{
+    const sec=normSection(r.sezione);if(!sec)return;
+    const reg=registryForSection(sec);
+    const key=scala==='sezione'?sec:String(reg?.plessoId||reg?.indirizzo||sec);
+    if(!gruppi.has(key)){
+      let titolo,sotto;
+      if(scala==='sezione'){titolo='Sezione '+sec;sotto=reg?.indirizzo||''}
+      else{const p=(geoPlessi?.plessi||[]).find(x=>x.id===key);titolo=(reg?.plessoId?reg.plessoId+' · ':'')+(p?.indirizzo||reg?.indirizzo||key);sotto=''}
+      gruppi.set(key,{key,titolo,sotto,sezioni:new Set(),voti:new Map()});
+    }
+    const g=gruppi.get(key);g.sezioni.add(sec);
+    g.voti.set(r.candidato,(g.voti.get(r.candidato)||0)+Number(r.voti||0));
+  });
+  return [...gruppi.values()];
+}
+function candClassifica_(voti){return [...voti.entries()].map(([nome,v])=>({nome,voti:v})).sort((a,b)=>b.voti-a.voti||a.nome.localeCompare(b.nome))}
+function candPos_(cl,nome){const me=cl.find(x=>x.nome===nome);if(!me)return null;return {pos:1+cl.filter(x=>x.voti>me.voti).length,voti:me.voti}}
+function candCard_(titolo,sotto,cl,scelto,badgeExtra){
+  const max=Math.max(1,...cl.map(x=>x.voti));
+  const mio=candPos_(cl,scelto);
+  let sub='';
+  if(mio){
+    if(mio.pos===1){const sec=cl.find(x=>x.nome!==scelto);sub=`<div class="cand-gap ok">1° · ${sec?'+'+fmt(mio.voti-sec.voti)+' sul 2°':'unico candidato'}</div>`}
+    else sub=`<div class="cand-gap warn">−${fmt(cl[0].voti-mio.voti)} voti dal 1°</div>`;
+  }else sub='<div class="cand-gap">Nessun voto per il candidato scelto</div>';
+  let top=cl.slice(0,3);
+  const ext=(scelto&&mio&&!top.some(x=>x.nome===scelto))?cl.find(x=>x.nome===scelto):null;
+  const riga=(x)=>{const p=1+cl.filter(y=>y.voti>x.voti).length;const sel=x.nome===scelto;return `<div class="cand-row${sel?' me':''}"><span class="cand-pos">${p}°</span><span class="cand-name">${esc(x.nome)}</span><span class="cand-bar"><i style="width:${Math.round(x.voti/max*100)}%"></i></span><strong>${fmt(x.voti)}</strong></div>`};
+  return `<article class="cand-card"><header><div><h3>${esc(titolo)}</h3>${sotto?`<small>${esc(sotto)}</small>`:''}</div>${mio?`<span class="cand-badge">${mio.pos}° / ${cl.length}</span>`:''}</header>${sub}${top.map(riga).join('')}${ext?riga(ext):''}${badgeExtra||''}</article>`;
+}
+function renderCandidates(){
+  const grid=$('#candGrid'),tot=$('#candTotale'),nota=$('#candNota'),selEl=$('#candCandidato');
+  if(!grid||!selEl)return;
+  const righe=candRighe_();
+  // candidati ordinati per totale voti
+  const totali=new Map();righe.forEach(r=>totali.set(r.candidato,(totali.get(r.candidato)||0)+Number(r.voti||0)));
+  const elenco=[...totali.entries()].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])).map(x=>x[0]);
+  if(!elenco.length){
+    selEl.innerHTML='<option value="">In attesa dei dati…</option>';
+    tot.innerHTML='';grid.innerHTML='<p class="empty-state">Le preferenze per candidato compariranno man mano che arrivano gli scrutini.</p>';nota.textContent='';return;
+  }
+  let scelto=cand.candidato;
+  if(!elenco.includes(scelto)){try{scelto=localStorage.getItem('cc_candidato')||''}catch(e){}}
+  if(!elenco.includes(scelto))scelto=elenco[0];
+  cand.candidato=scelto;
+  selEl.innerHTML=elenco.map(n=>`<option value="${esc(n)}"${n===scelto?' selected':''}>${esc(n)} (${fmt(totali.get(n))})</option>`).join('');
+  // totale Municipio IX
+  const clTot=candClassifica_(totali);
+  tot.innerHTML=`<div class="cand-total">${candCard_('In tutto il Municipio IX','Posizione tra tutti i candidati',clTot,scelto)}</div>`;
+  // gruppi
+  const gruppi=candGruppi_(righe,cand.scala).map(g=>{const cl=candClassifica_(g.voti);const m=candPos_(cl,scelto);return {g,cl,m}});
+  gruppi.sort((a,b)=>{const va=a.m?a.m.voti:-1,vb=b.m?b.m.voti:-1;return cand.ordine==='forte'?vb-va:va-vb});
+  grid.innerHTML=gruppi.map(x=>candCard_(x.g.titolo,x.g.sotto,x.cl,scelto)).join('');
+  const sezTot=new Set(righe.map(r=>normSection(r.sezione)));
+  nota.textContent=`${fmt(sezTot.size)} sezioni con dati · ${fmt(elenco.length)} candidati · voti ${$('#candLivello').value==='Comune'?'del Comune':'del Municipio'}. Le posizioni sono calcolate tra i candidati con voti nel Municipio IX.`;
+}
+function bindCandidates_(){
+  $('#candCandidato')?.addEventListener('change',e=>{cand.candidato=e.target.value;try{localStorage.setItem('cc_candidato',cand.candidato)}catch(x){}renderCandidates()});
+  $('#candLivello')?.addEventListener('change',()=>renderCandidates());
+  $$('[data-cand-scala]').forEach(b=>b.addEventListener('click',()=>{cand.scala=b.dataset.candScala;$$('[data-cand-scala]').forEach(x=>x.classList.toggle('active',x===b));renderCandidates()}));
+  $$('[data-cand-ordine]').forEach(b=>b.addEventListener('click',()=>{cand.ordine=b.dataset.candOrdine;$$('[data-cand-ordine]').forEach(x=>x.classList.toggle('active',x===b));renderCandidates()}));
+  $('#themeBtn')?.addEventListener('click',themeToggle_);
+}
 let elettoriRif=null;let elettoriStimate=[];
 async function loadElettoriRif(){try{const r=await fetch('data/elettori-ix.json?v=1412b');if(r.ok){const d=await r.json();elettoriRif=d.sezioni||{};elettoriStimate=d.stimate||[]}}catch(e){console.warn('Elettori di riferimento non disponibili',e)}}
 async function loadRegistry(){const url='data/sezioni-ix-control.json?v=1412b';const r=await fetch(url,{cache:'force-cache'});if(!r.ok)throw new Error('Archivio sezioni non raggiungibile ('+r.status+').');registry=validateRegistry(await r.json())}
@@ -212,7 +285,7 @@ function prepareMapLayout(){
     list.style.padding='2px 4px 8px 2px';
   }
   const version=[...document.querySelectorAll('small,.brand-subtitle')].find(x=>/CONTROL CENTER/i.test(x.textContent||''));
-  if(version)version.textContent='CONTROL CENTER 14.1.12';
+  if(version)version.textContent='CONTROL CENTER 14.3.0';
   return {layout,aside,list,staticPanel};
 }
 function ensureMapContainer(){
@@ -435,7 +508,7 @@ function emptyLive1417(){
     totali:{elettori:0,maschi:0,femmine:0,totale:0,percentuale:''},
     sezioniAttese:0,sezioniRicevute:0,sezioniMancanti:0,
     perMunicipio:[],sezioni:[],mancanti:[],ultimiInvii:[],
-    scrutiniDettaglio:[],risultatiListe:[],riepilogoFdi:{}
+    scrutiniDettaglio:[],risultatiListe:[],preferenzeCandidati:[],riepilogoFdi:{}
   };
 }
 function normalizeLive1417(data){
@@ -449,6 +522,7 @@ function normalizeLive1417(data){
     ultimiInvii:Array.isArray(x.ultimiInvii)?x.ultimiInvii:[],
     scrutiniDettaglio:Array.isArray(x.scrutiniDettaglio)?x.scrutiniDettaglio:[],
     risultatiListe:Array.isArray(x.risultatiListe)?x.risultatiListe:[],
+    preferenzeCandidati:Array.isArray(x.preferenzeCandidati)?x.preferenzeCandidati:[],
     riepilogoFdi:(x.riepilogoFdi&&typeof x.riepilogoFdi==='object')?x.riepilogoFdi:{}
   };
 }
@@ -549,6 +623,7 @@ async function ensureResultsLoaded1417(force=false){
     live=normalizeLive1417({
       ...(live||emptyLive1417()),
       risultatiListe:Array.isArray(x.risultatiListe)?x.risultatiListe:[],
+      preferenzeCandidati:Array.isArray(x.preferenzeCandidati)?x.preferenzeCandidati:[],
       scrutiniDettaglio:Array.isArray(x.scrutiniDettaglio)?x.scrutiniDettaglio:(live?.scrutiniDettaglio||[]),
       riepilogoFdi:x.riepilogoFdi||{},
       configurazioneFdi:x.configurazioneFdi||live?.configurazioneFdi||{},
@@ -602,6 +677,7 @@ async function load(options={}){
         ...previous,
         ...x,
         risultatiListe:sameResultsRevision?previous.risultatiListe:[],
+        preferenzeCandidati:sameResultsRevision?(previous.preferenzeCandidati||[]):[],
         riepilogoFdi:sameResultsRevision?previous.riepilogoFdi:{},
         // La risposta quick contiene TUTTI gli scrutini ricevuti, quindi mappa e
         // stato sezioni sono corretti senza attendere i risultati di lista.
@@ -1010,6 +1086,11 @@ function switchView(name){
 
   if(name==='system')loadSystemStatus();
 
+  if(name==='candidates'){
+    renderCandidates();
+    ensureResultsLoaded1417(false).then(()=>renderCandidates()).catch(e=>console.error(e));
+  }
+
   if(name==='data'){
     renderDataView();
     ensureResultsLoaded1417(false).then(()=>renderDataView()).catch(e=>console.error(e));
@@ -1048,6 +1129,7 @@ function switchView(name){
 window.SeggioLinkGenerateReport=generateReport;
 
 function bindControlCenterEvents(){
+  bindCandidates_();
   const refreshBtn=$('#refreshBtn');
   const logoutBtn=$('#logoutBtn');
   const printBtn=$('#printBtn');

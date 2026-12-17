@@ -100,3 +100,58 @@ body.login-only #appView{display:none!important}
 /* SeggioLink 14.1.6 — Stato Sistema */
 .system-head{align-items:flex-end}.system-actions{display:flex;gap:8px;flex-wrap:wrap}.system-hero{display:flex;align-items:center;justify-content:space-between;gap:18px;border:1px solid var(--border);border-radius:14px;padding:18px 20px;margin-bottom:16px;background:#fff}.system-hero>div:first-child{display:flex;align-items:center;gap:14px}.system-dot{width:18px;height:18px;border-radius:50%;background:#94a3b8;box-shadow:0 0 0 6px rgba(148,163,184,.12)}.system-hero small{display:block;font-size:10px;letter-spacing:.12em;color:var(--muted);font-weight:800}.system-hero strong{display:block;font-size:22px;margin:2px 0}.system-hero p{margin:0;color:var(--muted)}.system-hero.is-ok{border-color:#9fd7b6;background:#f2fbf6}.system-hero.is-ok .system-dot{background:#16803c;box-shadow:0 0 0 6px rgba(22,128,60,.12)}.system-hero.is-warning{border-color:#f0c36d;background:#fffaf0}.system-hero.is-warning .system-dot{background:#d97706;box-shadow:0 0 0 6px rgba(217,119,6,.12)}.system-hero.is-critical{border-color:#efa6a0;background:#fff4f3}.system-hero.is-critical .system-dot{background:#b42318;box-shadow:0 0 0 6px rgba(180,35,24,.12)}.system-checked{color:var(--muted);font-size:12px;white-space:nowrap}.system-metrics{grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:16px}.system-grid{align-items:start}.system-panel{min-height:0}.system-list{display:grid;gap:0}.system-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid #edf0f4}.system-row:last-child{border-bottom:0}.system-row>span:first-child{color:var(--muted);font-size:13px}.system-row strong{font-size:13px;text-align:right;min-width:0;overflow-wrap:anywhere}.system-alerts{display:grid;gap:8px}.system-alert{border-radius:9px;padding:11px 12px;font-size:13px;line-height:1.45}.system-alert.ok{background:#edf8f1;color:#166534}.system-alert.warning{background:#fff6df;color:#8a5200}.system-alert.critical{background:#fdeceb;color:#9f221b}@media(max-width:900px){.system-head{align-items:stretch;flex-direction:column}.system-actions{width:100%}.system-actions .btn{flex:1}.system-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.system-hero{align-items:flex-start;flex-direction:column}.system-checked{white-space:normal}}@media(max-width:520px){.system-metrics{grid-template-columns:1fr 1fr}.system-row{align-items:flex-start;flex-direction:column}.system-row strong{text-align:left}}
 .map-popup .storico-det{margin:.4rem 0;max-height:240px;overflow:auto;font-size:12px}.map-popup .storico-det summary{cursor:pointer;font-weight:700}.storico-sez{margin:.5rem 0;padding-top:.4rem;border-top:1px solid #e3e6ea;line-height:1.45}.storico-box{margin:10px 0;padding:10px 12px;border:1px solid #d7dde5;border-radius:8px;background:#f6f8fb;line-height:1.5;font-size:13px}
+
+/* ===== Control Center 14.3 — barra in alto, tema scuro/chiaro, "Dove sei forte" ===== */
+:root{--accent:#2f5fd0;--accent-soft:rgba(47,95,208,.12);--panel2:#f7f9fc;--topnav:#0a1833;--topnav-text:#c7d1e3}
+:root[data-theme="dark"]{--bg:#070d1f;--panel:#0f1a33;--panel2:#13203f;--text:#e8edf8;--muted:#93a0bb;--border:#22304f;--accent:#6d7dff;--accent-soft:rgba(109,125,255,.16);--topnav:#0b1430;--shadow:0 10px 28px rgba(0,0,0,.35);color-scheme:dark}
+.shell{display:block}
+.sidebar{position:sticky;top:0;height:auto;flex-direction:row;align-items:center;gap:18px;padding:10px 28px;z-index:30;background:var(--topnav);border-bottom:1px solid rgba(255,255,255,.08)}
+.sidebar .brand{border:0;padding:0;flex:none}
+.sidebar nav{display:flex;margin:0;gap:4px;flex:1;overflow-x:auto;scrollbar-width:none}
+.sidebar nav::-webkit-scrollbar{display:none}
+.nav-item{white-space:nowrap;padding:9px 13px;font-size:14px;border:1px solid transparent}
+.nav-item.active{background:var(--accent-soft);color:#fff;border-color:var(--accent)}
+.side-footer{margin:0;border:0;padding:0;flex:none;grid-template-columns:10px auto;align-items:center}
+.side-footer small{display:none}
+.topbar{min-height:0;padding-top:18px;padding-bottom:10px}
+.topbar h1{font-size:26px}
+.topbar .actions{display:flex;gap:8px;align-items:center}
+#themeBtn{min-width:42px;font-size:16px}
+body,.topbar,.panel,.table-panel,.map-panel,.map-sections,.report-hero,.report-preview,.metrics article,.login-card{transition:background-color .2s,color .2s}
+:root[data-theme="dark"] .topbar{background:transparent}
+:root[data-theme="dark"] .panel,:root[data-theme="dark"] .table-panel,:root[data-theme="dark"] .map-panel,:root[data-theme="dark"] .map-sections,:root[data-theme="dark"] .report-hero,:root[data-theme="dark"] .report-preview,:root[data-theme="dark"] .metrics article,:root[data-theme="dark"] .login-card,:root[data-theme="dark"] .system-hero,:root[data-theme="dark"] .map-interactive-wrap,:root[data-theme="dark"] .map-section-card,:root[data-theme="dark"] .map-diagnostics>div,:root[data-theme="dark"] .detailed-report-table th:first-child,:root[data-theme="dark"] .detailed-report-table td:first-child,:root[data-theme="dark"] .detailed-report-table thead th:first-child,:root[data-theme="dark"] .detailed-report-table tfoot th{background:var(--panel);color:var(--text);border-color:var(--border)}
+:root[data-theme="dark"] .data-fdi-summary article,:root[data-theme="dark"] .storico-box,:root[data-theme="dark"] .chip,:root[data-theme="dark"] .badge,:root[data-theme="dark"] .ranking-index,:root[data-theme="dark"] .progress-track,:root[data-theme="dark"] th{background:var(--panel2);color:var(--text);border-color:var(--border)}
+:root[data-theme="dark"] .btn.secondary,:root[data-theme="dark"] .login-card input,:root[data-theme="dark"] .view-head input,:root[data-theme="dark"] .view-head select,:root[data-theme="dark"] .panel-head select,:root[data-theme="dark"] .cand-controls select{background:var(--panel2);color:var(--text);border-color:var(--border)}
+:root[data-theme="dark"] .data-results-table tbody tr:hover,:root[data-theme="dark"] .table-panel tbody tr:hover,:root[data-theme="dark"] .map-section-card:hover,:root[data-theme="dark"] .chip:hover{background:var(--accent-soft)}
+:root[data-theme="dark"] td,:root[data-theme="dark"] th{border-color:var(--border)}
+:root[data-theme="dark"] .map-interactive-wrap #mapCanvas{background:#0b1430}
+:root[data-theme="dark"] .report-sheet{background:#fff;color:#152238}
+:root[data-theme="dark"] .storico-sez{border-color:var(--border)}
+/* Dove sei forte */
+.cand-controls{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;margin:4px 0 16px}
+.cand-controls label{display:grid;gap:5px;font-size:12px;color:var(--muted);min-width:230px}
+.cand-controls select{padding:10px 12px;border:1px solid var(--border);border-radius:9px;background:var(--panel);color:var(--text);font-size:14px}
+.seg-toggle{display:inline-flex;border:1px solid var(--border);border-radius:10px;overflow:hidden}
+.seg-toggle button{border:0;background:transparent;color:var(--muted);padding:10px 16px;cursor:pointer;font-weight:700}
+.seg-toggle button.active{background:var(--accent);color:#fff}
+.cand-total{max-width:560px;margin-bottom:16px}
+.cand-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:14px}
+.cand-card{background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:14px 16px;box-shadow:var(--shadow);min-width:0}
+.cand-card header{display:flex;justify-content:space-between;gap:10px;align-items:flex-start;margin-bottom:6px}
+.cand-card h3{margin:0;font-size:16px;line-height:1.25;overflow-wrap:anywhere}
+.cand-card small{color:var(--muted);display:block;margin-top:2px}
+.cand-badge{flex:none;background:var(--accent-soft);color:var(--accent);border-radius:999px;padding:4px 10px;font-weight:800;font-size:13px}
+.cand-gap{font-size:13px;font-weight:700;margin:2px 0 10px;color:var(--muted)}
+.cand-gap.warn{color:var(--amber)}.cand-gap.ok{color:var(--green)}
+.cand-row{display:grid;grid-template-columns:28px minmax(0,1fr) 70px 46px;gap:8px;align-items:center;padding:8px 6px;border-top:1px solid var(--border);font-size:13px}
+.cand-row.me{background:var(--accent-soft);border-radius:8px}
+.cand-row.me .cand-name{color:var(--accent);font-weight:800}
+.cand-pos{color:var(--muted)}
+.cand-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cand-name em{font-style:normal;font-weight:600;color:var(--muted)}
+.cand-bar{height:6px;border-radius:99px;background:var(--border);overflow:hidden}
+.cand-bar i{display:block;height:100%;background:var(--accent);border-radius:99px}
+.cand-row strong{text-align:right;font-variant-numeric:tabular-nums}
+.cand-nota{color:var(--muted);font-size:12px;margin-top:14px}
+@media(max-width:850px){.sidebar{padding:8px 12px;gap:10px;flex-wrap:wrap}.sidebar nav{order:3;flex:1 0 100%;display:flex}.side-footer{display:none}.topbar{padding:12px 16px}.cand-controls label{min-width:100%}.cand-grid{grid-template-columns:1fr}}
+@media print{:root[data-theme="dark"]{--bg:#fff;--panel:#fff;--text:#152238}}

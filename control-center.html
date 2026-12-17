@@ -8,20 +8,21 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tile.openstreetmap.org https://*.tile.openstreetmap.org; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://services-eu1.arcgis.com; object-src 'none'; base-uri 'none'; form-action 'none'; upgrade-insecure-requests">
   <meta name="theme-color" content="#0a1833">
   <title>SeggioLink Control Center - Municipio IX</title>
-  <link rel="stylesheet" href="control-center.css?v=14112">
-  <script src="frame-guard.js?v=14112"></script>
+  <link rel="stylesheet" href="control-center.css?v=14300">
+  <script src="frame-guard.js?v=14300"></script>
 </head>
 <body>
   <div class="shell">
     <aside class="sidebar">
-      <div class="brand"><span class="brand-mark">✦</span><div><strong>SeggioLink</strong><small>CONTROL CENTER 14.1.12</small></div></div>
+      <div class="brand"><span class="brand-mark">✦</span><div><strong>SeggioLink</strong><small>CONTROL CENTER 14.3.0</small></div></div>
       <nav aria-label="Navigazione Control Center">
         <button type="button" class="nav-item active" data-view="overview"><span class="nav-icon" aria-hidden="true">▦</span><span>Riepilogo</span></button>
+        <button type="button" class="nav-item" data-view="candidates"><span class="nav-icon" aria-hidden="true">⚑</span><span>Preferenze</span></button>
         <button type="button" class="nav-item" data-view="system"><span class="nav-icon" aria-hidden="true">●</span><span>Stato sistema</span></button>
-        <button type="button" class="nav-item" data-view="data"><span class="nav-icon" aria-hidden="true">◫</span><span>Dati elettorali</span></button>
-        <button type="button" class="nav-item" data-view="map"><span class="nav-icon" aria-hidden="true">⌖</span><span>Mappa Municipio IX</span></button>
-        <button type="button" class="nav-item" data-view="sections"><span class="nav-icon" aria-hidden="true">▤</span><span>Sezioni e plessi</span></button>
-        <button type="button" class="nav-item" data-view="rankings"><span class="nav-icon" aria-hidden="true">★</span><span>Classifiche FdI</span></button>
+        <button type="button" class="nav-item" data-view="data"><span class="nav-icon" aria-hidden="true">◫</span><span>Dati</span></button>
+        <button type="button" class="nav-item" data-view="map"><span class="nav-icon" aria-hidden="true">⌖</span><span>Mappa</span></button>
+        <button type="button" class="nav-item" data-view="sections"><span class="nav-icon" aria-hidden="true">▤</span><span>Sezioni</span></button>
+        <button type="button" class="nav-item" data-view="rankings"><span class="nav-icon" aria-hidden="true">★</span><span>Classifiche</span></button>
         <button type="button" class="nav-item" data-view="report"><span class="nav-icon" aria-hidden="true">▣</span><span>Report finale</span></button>
       </nav>
       <div class="side-footer"><span id="connectionDot"></span><span id="connectionText">Non collegato</span><small id="backendVersion">Backend -</small></div>
@@ -29,7 +30,7 @@
     <main class="main">
       <header class="topbar">
         <div><p class="eyebrow">RETE SEGGI FDI</p><h1>IX Municipio Roma</h1><p id="lastUpdate">Dashboard elettorale</p></div>
-        <div class="actions"><button type="button" id="refreshBtn" class="btn secondary" hidden>Aggiorna</button><button type="button" id="printBtn" class="btn primary" hidden>Stampa / PDF</button><button type="button" id="logoutBtn" class="btn secondary" hidden>Esci</button></div>
+        <div class="actions"><button type="button" id="themeBtn" class="btn secondary" aria-label="Cambia tema chiaro/scuro" title="Tema chiaro/scuro">☾</button><button type="button" id="refreshBtn" class="btn secondary" hidden>Aggiorna</button><button type="button" id="printBtn" class="btn primary" hidden>Stampa / PDF</button><button type="button" id="logoutBtn" class="btn secondary" hidden>Esci</button></div>
       </header>
       <section id="loginView" class="login-card">
         <h2>Accesso coordinamento</h2>
@@ -55,6 +56,18 @@
           </div>
         </section>
 
+        <section id="view-candidates" class="view cand-view">
+          <div class="view-head"><div><h2>Preferenze per candidato</h2><p>Come sta andando ogni candidato, seggio per seggio e sezione per sezione, Municipio IX.</p></div></div>
+          <div class="cand-controls">
+            <label>Candidato<select id="candCandidato"><option value="">In attesa dei dati…</option></select></label>
+            <label>Voto<select id="candLivello"><option value="Comune">Preferenze Comune</option><option value="Municipio">Preferenze Municipio</option></select></label>
+            <div class="seg-toggle" role="group" aria-label="Livello territoriale"><button type="button" class="active" data-cand-scala="seggio">Seggio</button><button type="button" data-cand-scala="sezione">Sezione</button></div>
+            <div class="seg-toggle" role="group" aria-label="Ordinamento"><button type="button" class="active" data-cand-ordine="forte">Più forte</button><button type="button" data-cand-ordine="debole">Meno forte</button></div>
+          </div>
+          <div id="candTotale"></div>
+          <div id="candGrid" class="cand-grid"></div>
+          <p id="candNota" class="cand-nota"></p>
+        </section>
         <section id="view-system" class="view system-view">
           <div class="view-head system-head">
             <div><p class="eyebrow">OPERATIVITÀ PRODUZIONE</p><h2>Stato sistema</h2><p>Controllo sintetico di backend, invii, dashboard, backup, integrità e simulatore.</p></div>
@@ -117,7 +130,7 @@
     </main>
   </div>
   <dialog id="sectionDialog"><div class="dialog-card"><button type="button" id="closeDialog" class="dialog-close">×</button><div id="sectionDialogContent"></div></div></dialog>
-  <script src="config.js?v=14112"></script>
-  <script src="control-center.js?v=14112"></script>
+  <script src="config.js?v=14300"></script>
+  <script src="control-center.js?v=14300"></script>
 </body>
 </html>
