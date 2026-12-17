@@ -497,7 +497,7 @@ window.addEventListener('offline', () => { aggiornaStatoConnessione(); renderNot
 async function caricaDatiMunicipio(mu) {
   const cacheKey = LS.MUN_DATA(mu);
   try {
-    const res = await fetch('data/municipio-' + mu + '.json?v=1423', { cache: 'force-cache' });
+    const res = await fetch('data/municipio-' + mu + '.json?v=1424', { cache: 'force-cache' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     saveJSON(cacheKey, data);
@@ -1240,6 +1240,7 @@ async function onCercaVia() {
 }
 
 async function onConfermaSetup() {
+  if (!selezioneManualeAbilitata_()) return;
   const errBox = $('#setupErrore');
   errBox.hidden = true;
   // Se la scheda "I tuoi dati" è nascosta (si sta aggiungendo un seggio), i campi sono vuoti:
@@ -1295,6 +1296,10 @@ async function onConfermaSetup() {
 // =======================================================================
 // GESTIONE ELENCO SEGGI (un rappresentante può seguirne più di uno)
 // =======================================================================
+function selezioneManualeAbilitata_() {
+  return !!(window.SEGGI_CONFIG && window.SEGGI_CONFIG.allowManualSectionSelection === true);
+}
+
 function predisponiSchermataSetup(modalitaAggiungi) {
   $('#screen-login').classList.remove('active');
   $('#screen-setup').classList.add('active');
@@ -1305,6 +1310,18 @@ function predisponiSchermataSetup(modalitaAggiungi) {
   $('#cardSeggiEsistenti').hidden = !haSeggi;
   $('#btnAnnullaAggiungiSeggio').hidden = !haSeggi;
   renderElencoSeggi();
+
+  // Produzione: le sezioni arrivano solo dall'assegnazione nel foglio Rappresentanti.
+  if (!selezioneManualeAbilitata_()) {
+    $('#cardDatiPersona').hidden = true;
+    $('#cardNuovoSeggio').hidden = true;
+    $('#cardCercaVia').hidden = true;
+    $('#cardNessunaSezione').hidden = haSeggi;
+    return;
+  }
+  $('#cardNuovoSeggio').hidden = false;
+  $('#cardCercaVia').hidden = false;
+  $('#cardNessunaSezione').hidden = true;
 
   if (haPersona && (modalitaAggiungi || ownerStorageId())) {
     $('#cardDatiPersona').hidden = true;
@@ -1327,7 +1344,8 @@ function renderElencoSeggi() {
     row.className = 'seggio-row' + (s.id === STATE.seggioAttivoId ? ' attivo' : '');
     row.innerHTML = '<div class="info"><strong>Sezione ' + escapeHtml(s.sezione) + ' · ' + escapeHtml(NOMI_MUNICIPI[s.municipio] || s.municipio) + '</strong>' +
       escapeHtml(s.addr) + '</div>' +
-      '<div class="azioni"><button class="btn apri" data-id="' + s.id + '">Apri</button><button class="btn ghost rimuovi" data-id="' + s.id + '">Rimuovi</button></div>';
+      '<div class="azioni"><button class="btn apri" data-id="' + s.id + '">Apri</button>' +
+      (selezioneManualeAbilitata_() ? '<button class="btn ghost rimuovi" data-id="' + s.id + '">Rimuovi</button>' : '') + '</div>';
     cont.appendChild(row);
   });
   $$('#elencoSeggi .apri').forEach((b) => b.addEventListener('click', () => apriSeggio(b.dataset.id)));
@@ -1483,7 +1501,7 @@ function applicaElettoriRiferimento_() {
 async function caricaElettoriRiferimento() {
   try {
     if (!ELETTORI_RIFERIMENTO) {
-      const r = await fetch('data/elettori-ix.json?v=1423');
+      const r = await fetch('data/elettori-ix.json?v=1424');
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const d = await r.json();
       ELETTORI_RIFERIMENTO = (d && d.sezioni) || {};
@@ -3739,6 +3757,8 @@ async function avvia() {
   $('#btnConferma').addEventListener('click', onConfermaSetup);
   $('#btnCercaVia').addEventListener('click', onCercaVia);
   $('#btnGestisciSeggi').addEventListener('click', onGestisciSeggi);
+  $('#btnNessunaSezioneEsci').addEventListener('click', onLogout);
+  if (!selezioneManualeAbilitata_()) $('#btnGestisciSeggi').hidden = true;
   $('#btnAnnullaAggiungiSeggio').addEventListener('click', onAnnullaAggiungiSeggio);
   $('#selectSeggioAttivo').addEventListener('change', onCambiaSeggioAttivo);
   $('#btnVaiAffluenza').addEventListener('click', () => attivaTabPerNome('affluenza'));

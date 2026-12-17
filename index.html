@@ -13,8 +13,8 @@
 <link rel="manifest" href="manifest.json" />
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
 <link rel="icon" href="icons/icon-192.png" />
-<title>SeggioLink · Coordinamento Fratelli d’Italia · Municipio IX Roma · v14.2.3</title>
-<link rel="stylesheet" href="styles.css?v=1423" />
+<title>SeggioLink · Coordinamento Fratelli d’Italia · Municipio IX Roma · v14.2.4</title>
+<link rel="stylesheet" href="styles.css?v=1424" />
   <script src="frame-guard.js?v=1416p1"></script>
 </head>
 <body>
@@ -105,6 +105,12 @@
       <button id="btnAnnullaAggiungiSeggio" class="btn ghost full" hidden>Torna alla dashboard</button>
     </article>
 
+    <article class="card" id="cardNessunaSezione" hidden>
+      <h2>Nessuna sezione assegnata</h2>
+      <p class="muted-text">A questo codice non risulta associata nessuna sezione. Contatta il coordinamento: dovrà assegnartela nel foglio Rete Seggi. Poi esci e rientra.</p>
+      <button id="btnNessunaSezioneEsci" class="btn primary full" type="button">Esci</button>
+    </article>
+
     <article class="card" id="cardDatiPersona">
       <h2 id="titoloDatiPersona">1. I tuoi dati</h2>
       <label class="field">
@@ -117,7 +123,7 @@
       </label>
     </article>
 
-    <article class="card">
+    <article class="card" id="cardNuovoSeggio">
       <h2 id="titoloNuovoSeggio">2. Il tuo seggio</h2>
       <label class="field">
         <span>Municipio</span>
@@ -140,7 +146,7 @@
       <button id="btnConferma" class="btn primary full">Conferma e inizia</button>
     </article>
 
-    <article class="card">
+    <article class="card" id="cardCercaVia">
       <h3>Non conosci il numero della tua sezione?</h3>
       <p class="muted-text">Cerca l'indirizzo della via: l'app ti mostra a quale sezione appartiene.</p>
       <div class="grid two">
@@ -265,7 +271,7 @@
         <button id="btnAssistenza" class="btn primary compact icon-label" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13a8 8 0 0 1 16 0"/><path d="M4 13v5h3v-5H4ZM17 13v5h3v-5h-3ZM17 18c0 2-2 3-5 3"/></svg><span>Assistenza</span></button>
       </article>
 
-      <p class="app-version-footer">SeggioLink <strong id="appVersionLabel">14.2.3</strong> · backend <span id="backendVersionLabel">—</span></p>
+      <p class="app-version-footer">SeggioLink <strong id="appVersionLabel">14.2.4</strong> · backend <span id="backendVersionLabel">—</span></p>
     </div>
 
     <!-- --- AFFLUENZA --- -->
@@ -571,7 +577,7 @@
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
 
-<script src="config.js?v=1423"></script>
-<script src="app.js?v=1423"></script>
+<script src="config.js?v=1424"></script>
+<script src="app.js?v=1424"></script>
 </body>
 </html>
