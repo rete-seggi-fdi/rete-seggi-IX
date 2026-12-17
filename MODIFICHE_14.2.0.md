@@ -34,3 +34,6 @@ Il backend non cambia.
 - Mappa e dettaglio sezione: nuovi "dati storici" per sezione (Sì/No, bianche, nulle, affluenza lunedì ore 15 del referendum 2026; CDX e CSX+M5S Politiche 2022) da `data/storico-ix.json`. Dati non in tempo reale.
 - Elettori: 173 sezioni su 176 stimate (mancano 2582, 2584, 2585). La colonna "Elettori iscritti" del CSV ufficiale è vuota.
 - Test: `tests/storico_test.js`.
+
+### Iscritti (14.2.2)
+- `data/elettori-ix.json` aggiornato dall'elenco ufficiale con iscritti (173 sezioni, 142.275 elettori): 126 sezioni "trascrizione pubblica di dati Eligendo" (esatti), 47 "ricostruiti da votanti e affluenza" (campo `stimate`). L'app e il Control Center mostrano "(stima)" solo per queste 47. Le sezioni ospedaliere 2582, 2584, 2585 non hanno iscritti indicati.

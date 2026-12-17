@@ -129,8 +129,8 @@ function storicoRighe_(sec){const d=storicoIx&&storicoIx[String(Number(sec))];if
   if(p)out.push('(Risultati Politiche 2022, CDX: '+pc_(p.cdx)+', CSX+M5S: '+pc_(p.csx)+')');
   return out.length?out:null}
 function storicoHtml_(sec,conTitolo){const rr=storicoRighe_(sec);if(!rr)return '';return `<div class="storico-sez">${conTitolo?`<b>SEZIONE ${esc(String(sec))}</b><br>`:''}${rr.map(esc).join('<br>')}</div>`}
-let elettoriRif=null;
-async function loadElettoriRif(){try{const r=await fetch('data/elettori-ix.json?v=1412b');if(r.ok)elettoriRif=((await r.json()).sezioni)||{}}catch(e){console.warn('Elettori di riferimento non disponibili',e)}}
+let elettoriRif=null;let elettoriStimate=[];
+async function loadElettoriRif(){try{const r=await fetch('data/elettori-ix.json?v=1412b');if(r.ok){const d=await r.json();elettoriRif=d.sezioni||{};elettoriStimate=d.stimate||[]}}catch(e){console.warn('Elettori di riferimento non disponibili',e)}}
 async function loadRegistry(){const url='data/sezioni-ix-control.json?v=1412b';const r=await fetch(url,{cache:'force-cache'});if(!r.ok)throw new Error('Archivio sezioni non raggiungibile ('+r.status+').');registry=validateRegistry(await r.json())}
 async function loadGeoPlessi(){const url='data/plessi-ix-geocodificati.json?v=1412b';const r=await fetch(url,{cache:'force-cache'});if(!r.ok)throw new Error('Archivio geografico non raggiungibile ('+r.status+').');const data=await r.json();if(!data||!Array.isArray(data.plessi))throw new Error('Archivio geografico non valido.');const validi=data.plessi.filter(p=>Number.isFinite(Number(p.lat))&&Number.isFinite(Number(p.lng))&&Number(p.lat)!==0&&Number(p.lng)!==0);if(!validi.length)throw new Error('Nessun plesso geocodificato disponibile.');geoPlessi={...data,plessi:validi,plessiGeocodificati:validi.length}}
 
@@ -761,10 +761,11 @@ function openSection(section){
   const votantiFinali=usaScrutinio?votantiScrutinio:Number(aff?.totale||comune?.votanti||0);
   const elettoriRiferimentoSez=Number(elettoriRif&&elettoriRif[String(Number(sec))])||0;
   const percRegistrata=(aff&&aff.percentuale!==undefined&&aff.percentuale!==null&&aff.percentuale!=='')?Number(aff.percentuale):NaN;
-  const usaStima=!usaScrutinio&&!(percRegistrata>0)&&votantiFinali>0&&elettoriRiferimentoSez>0;
+  const usaStima=!usaScrutinio&&!(percRegistrata>0)&&votantiFinali>0&&elettoriRiferimentoSez>0&&elettoriStimate.includes(Number(sec));
+  const usaElettoriUfficiali=!usaScrutinio&&!(percRegistrata>0)&&votantiFinali>0&&elettoriRiferimentoSez>0&&!usaStima;
   const affluenzaFinale=usaScrutinio
     ?(votantiScrutinio/elettoriScrutinio*100)
-    :(usaStima?(votantiFinali/elettoriRiferimentoSez*100):aff?.percentuale);
+    :((usaStima||usaElettoriUfficiali)?(votantiFinali/elettoriRiferimentoSez*100):aff?.percentuale);
 
   /*
    * Il backend può creare record riepilogativi con fdiVoti=0 anche quando
@@ -790,7 +791,7 @@ function openSection(section){
       <div class="report-stat">
         <span>${usaScrutinio?'Affluenza finale':'Affluenza'}</span>
         <strong>${pct(affluenzaFinale)}</strong>
-        ${usaStima?`<small>Stima su ${fmt(elettoriRiferimentoSez)} elettori (referendum 2026): la sezione non ha indicato gli elettori</small>`:((!usaScrutinio&&votantiFinali>0&&!(Number(affluenzaFinale)>0))?'<small>Percentuale non calcolabile: elettori non disponibili</small>':'')}
+        ${usaElettoriUfficiali?`<small>Su ${fmt(elettoriRiferimentoSez)} iscritti (elenco ufficiale, marzo 2026): la sezione non ha indicato gli elettori</small>`:''}${usaStima?`<small>Stima su ${fmt(elettoriRiferimentoSez)} elettori (referendum 2026): la sezione non ha indicato gli elettori</small>`:((!usaScrutinio&&votantiFinali>0&&!(Number(affluenzaFinale)>0))?'<small>Percentuale non calcolabile: elettori non disponibili</small>':'')}
       </div>
 
       <div class="report-stat">

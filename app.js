@@ -1447,6 +1447,8 @@ function mostraDashboard() {
 // Elettori di riferimento: stima per sezione ricavata dai dati ufficiali del referendum 22-23/03/2026.
 // Serve solo quando il rappresentante non ha indicato gli elettori: resta sempre modificabile.
 let ELETTORI_RIFERIMENTO = null;
+let ELETTORI_STIMATE = [];
+function elettoriSonoStima_(sezione) { return ELETTORI_STIMATE.indexOf(Number(sezione)) >= 0; }
 
 function elettoriRiferimentoPer_(municipio, sezione) {
   if (String(municipio) !== '09' || !ELETTORI_RIFERIMENTO) return 0;
@@ -1458,11 +1460,11 @@ function applicaElettoriRiferimento_() {
   (STATE.seggi || []).forEach((seg) => {
     if (Number(seg.elettori) > 0) return;
     const n = elettoriRiferimentoPer_(seg.municipio, seg.sezione);
-    if (n) { seg.elettori = n; seg.elettoriStima = true; cambiato = true; }
+    if (n) { seg.elettori = n; seg.elettoriStima = elettoriSonoStima_(seg.sezione); cambiato = true; }
   });
   if (STATE.profile && !(Number(STATE.profile.elettori) > 0)) {
     const n = elettoriRiferimentoPer_(STATE.profile.municipio, STATE.profile.sezione);
-    if (n) { STATE.profile.elettori = n; STATE.profile.elettoriStima = true; cambiato = true; }
+    if (n) { STATE.profile.elettori = n; STATE.profile.elettoriStima = elettoriSonoStima_(STATE.profile.sezione); cambiato = true; }
   }
   if (cambiato) {
     saveJSON(LS.SEGGI, STATE.seggi);
@@ -1483,10 +1485,13 @@ async function caricaElettoriRiferimento() {
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const d = await r.json();
       ELETTORI_RIFERIMENTO = (d && d.sezioni) || {};
+      ELETTORI_STIMATE = (d && d.stimate) || [];
       saveJSON('rs_elettori_rif', ELETTORI_RIFERIMENTO);
+      saveJSON('rs_elettori_stim', ELETTORI_STIMATE);
     }
   } catch (e) {
     ELETTORI_RIFERIMENTO = loadJSON('rs_elettori_rif', null); // copia salvata (uso offline)
+    ELETTORI_STIMATE = loadJSON('rs_elettori_stim', []) || [];
   }
   return ELETTORI_RIFERIMENTO ? applicaElettoriRiferimento_() : false;
 }

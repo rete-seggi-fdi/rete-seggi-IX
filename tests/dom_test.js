@@ -43,11 +43,12 @@ assert.strictEqual($('quarantenaBox').hidden, false);
 w.eval('removeJSON(LS.QUARANTENA); renderQuarantena()'); assert.strictEqual($('quarantenaBox').hidden, true);
 
 // elettori di riferimento: se il rappresentante non li ha indicati, si usa la stima del referendum 2026
-w.fetch = async (u) => String(u).includes('elettori-ix.json') ? { ok: true, json: async () => ({ sezioni: { '1667': 691 } }) } : Promise.reject(new Error('offline'));
+w.fetch = async (u) => String(u).includes('elettori-ix.json') ? { ok: true, json: async () => ({ sezioni: { '1667': 691 }, stimate: [1667] }) } : Promise.reject(new Error('offline'));
 w.eval("STATE.seggi=[{id:'09-1667',municipio:'09',sezione:'1667',addr:'X',cap:'00128',elettori:null}]; STATE.profile={municipio:'09',sezione:'1667',nome:'T',telefono:'3331234567',elettori:null};");
 w.eval('renderElettoriBanner()'); assert.strictEqual($('elettoriValore').textContent, 'non indicati');
 w.eval('caricaElettoriRiferimento()').then ? null : null;
-(async()=>{ await w.eval('caricaElettoriRiferimento()');
+(async()=>{ w.eval("STATE.seggi=[{id:'09-1667',municipio:'09',sezione:'1667',addr:'X',cap:'00128',elettori:null}]; STATE.profile={municipio:'09',sezione:'1667',nome:'T',telefono:'3331234567',elettori:null};");
+await w.eval('caricaElettoriRiferimento()');
 assert.strictEqual($('elettoriValore').textContent, '691 (stima)', 'stima mostrata e marcata');
 assert.strictEqual(w.eval('STATE.profile.elettori'), 691);
 $('inputModificaElettori').value='700'; w.eval('salvaElettoriDaModal()');
