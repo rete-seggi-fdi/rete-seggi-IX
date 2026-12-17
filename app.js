@@ -497,7 +497,7 @@ window.addEventListener('offline', () => { aggiornaStatoConnessione(); renderNot
 async function caricaDatiMunicipio(mu) {
   const cacheKey = LS.MUN_DATA(mu);
   try {
-    const res = await fetch('data/municipio-' + mu + '.json?v=1424', { cache: 'force-cache' });
+    const res = await fetch('data/municipio-' + mu + '.json?v=1425', { cache: 'force-cache' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     saveJSON(cacheKey, data);
@@ -1470,6 +1470,18 @@ let ELETTORI_RIFERIMENTO = null;
 let ELETTORI_STIMATE = [];
 function elettoriSonoStima_(sezione) { return ELETTORI_STIMATE.indexOf(Number(sezione)) >= 0; }
 
+// Scarto massimo tollerato tra totale schede e votanti (inviato come "da verificare").
+const SCARTO_SCHEDE_MAX = 5;
+
+// Avviso non bloccante: il numero di elettori differisce molto dall'elenco ufficiale.
+function avvisoElettoriAnomali_(elettori, municipio, sezione) {
+  const rif = elettoriRiferimentoPer_(municipio, sezione);
+  const n = Number(elettori) || 0;
+  if (!rif || !n) return '';
+  if (Math.abs(n - rif) / rif <= 0.2) return '';
+  return 'Gli elettori inseriti (' + n + ') sono molto diversi dall\'elenco ufficiale (circa ' + rif + '). Verifica con il presidente di seggio.';
+}
+
 function elettoriRiferimentoPer_(municipio, sezione) {
   if (String(municipio) !== '09' || !ELETTORI_RIFERIMENTO) return 0;
   return Number(ELETTORI_RIFERIMENTO[String(Number(sezione))]) || 0;
@@ -1501,7 +1513,7 @@ function applicaElettoriRiferimento_() {
 async function caricaElettoriRiferimento() {
   try {
     if (!ELETTORI_RIFERIMENTO) {
-      const r = await fetch('data/elettori-ix.json?v=1424');
+      const r = await fetch('data/elettori-ix.json?v=1425');
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const d = await r.json();
       ELETTORI_RIFERIMENTO = (d && d.sezioni) || {};
@@ -1708,6 +1720,8 @@ function salvaElettoriDaModal() {
     return;
   }
 
+  const avvisoEl = avvisoElettoriAnomali_(n, STATE.profile.municipio, STATE.profile.sezione);
+  if (avvisoEl && !window.confirm(avvisoEl + '\n\nConfermi comunque questo numero?')) { input.focus(); return; }
   STATE.profile.elettori = n;
   STATE.profile.elettoriStima = false;
   const seg = trovaSeggio(STATE.seggioAttivoId);
@@ -2243,6 +2257,7 @@ function validaScrutinio(s) {
   if (!haValore($('#scElettori').value) || s.elettori <= 0) errori.push('Inserisci il numero di elettori iscritti.');
   if (!haValore($('#scVotanti').value)) errori.push('Inserisci il numero di votanti totali.');
   if (s.votanti > s.elettori) errori.push('I votanti non possono superare gli elettori iscritti.');
+  if (STATE.profile) { const av = avvisoElettoriAnomali_(s.elettori, STATE.profile.municipio, STATE.profile.sezione); if (av) avvisi.push(av); }
 
   ['comune', 'municipio'].forEach((k) => {
     const blocco = s[k];
@@ -2255,7 +2270,12 @@ function validaScrutinio(s) {
 
     if (sommaSchede !== s.votanti) {
       const differenza = sommaSchede - s.votanti;
-      errori.push('Scheda ' + nomeScheda + ': valide + bianche + nulle + contestate (' + sommaSchede + ') deve coincidere con i votanti (' + s.votanti + '). Differenza: ' + (differenza > 0 ? '+' : '') + differenza + '.');
+      const testoDiff = (differenza > 0 ? '+' : '') + differenza;
+      if (Math.abs(differenza) <= SCARTO_SCHEDE_MAX) {
+        avvisi.push('Scheda ' + nomeScheda + ': le schede (' + sommaSchede + ') non coincidono con i votanti (' + s.votanti + '), differenza ' + testoDiff + '. Ricontrolla i conteggi: se sono giusti, l\'invio verrà segnalato al coordinamento come "scarto da verificare".');
+      } else {
+        errori.push('Scheda ' + nomeScheda + ': valide + bianche + nulle + contestate (' + sommaSchede + ') deve coincidere con i votanti (' + s.votanti + '). Differenza: ' + testoDiff + '.');
+      }
     }
     if (sommaListe > blocco.valide) {
       errori.push('Scheda ' + nomeScheda + ': la somma dei voti di lista (' + sommaListe + ') supera le schede valide (' + blocco.valide + ').');
@@ -2541,6 +2561,7 @@ async function onInviaScrutinio() {
     tipo: 'scrutinio', idInvio,     municipio: STATE.profile.municipio, sezione: STATE.profile.sezione,
     rappresentante: STATE.profile.nome, telefono: STATE.profile.telefono,
     elettori: s.elettori, votanti: s.votanti,
+    scartoSchedeConfermato: totaleScheda(s.comune) !== s.votanti || totaleScheda(s.municipio) !== s.votanti,
     schedaComune: { valide: s.comune.valide, bianche: s.comune.bianche, nulle: s.comune.nulle, contestate: s.comune.contestate },
     schedaMunicipio: { valide: s.municipio.valide, bianche: s.municipio.bianche, nulle: s.municipio.nulle, contestate: s.municipio.contestate },
     note: s.note,

@@ -1,0 +1,20 @@
+const { JSDOM } = require('jsdom'); const fs = require('fs'); const vm = require('vm'); const assert = require('assert');
+const dir = require('path').join(__dirname, '..');
+const html = fs.readFileSync(dir + '/index.html', 'utf8').replace(/<script[^>]*src=[^>]*><\/script>/g, '');
+const dom = new JSDOM(html, { url: 'https://test.example/', runScripts: 'outside-only', pretendToBeVisual: true });
+const w = dom.window, ctx = dom.getInternalVMContext(); w.eval = (c) => vm.runInContext(c, ctx);
+w.fetch = () => Promise.reject(new Error('offline'));
+w.eval(fs.readFileSync(dir + '/config.js', 'utf8')); w.eval(fs.readFileSync(dir + '/app.js', 'utf8'));
+const $ = (id) => w.document.getElementById(id);
+w.eval("STATE.profile={municipio:'09',sezione:'1667',nome:'T',telefono:'3331234567',elettori:691}; ELETTORI_RIFERIMENTO={'1667':691};");
+const set = (o) => Object.entries(o).forEach(([k, v]) => { $(k).value = v; });
+function val(o) { set(o); return w.eval('(function(){const s=raccogliScrutinio();return JSON.stringify(validaScrutinio(s))})()'); }
+const base = { scElettori: 691, scVotanti: 100, comValide: 95, comBianche: 2, comNulle: 3, comContestate: 0, munValide: 95, munBianche: 2, munNulle: 3, munContestate: 0 };
+let r = JSON.parse(val(base)); assert.ok(!r.errori.some((e) => /coincidere/.test(e)), 'ok: ' + JSON.stringify(r));
+r = JSON.parse(val({ ...base, comValide: 97 }));
+assert.ok(!r.errori.some((e) => /coincidere/.test(e)) && r.avvisi.some((a) => /scarto da verificare/.test(a)), 'scarto 2 = avviso: ' + JSON.stringify(r));
+r = JSON.parse(val({ ...base, comValide: 120 }));
+assert.ok(r.errori.some((e) => /coincidere/.test(e)), 'scarto 25 = errore');
+r = JSON.parse(val({ ...base, scElettori: 300 }));
+assert.ok(r.avvisi.some((a) => /elenco ufficiale/.test(a)), 'elettori anomali = avviso: ' + JSON.stringify(r));
+console.log('Scarto frontend OK'); process.exit(0);

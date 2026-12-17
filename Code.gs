@@ -16,7 +16,8 @@
  * ------------------------------------------------------------------
  */
 
-const CODICE_BACKEND_VERSIONE = '14.1.11-livello-hardening-production';
+const SCARTO_SCHEDE_MAX_BACKEND = 5;
+const CODICE_BACKEND_VERSIONE = '14.3.1-scarto-schede-production';
 const APP_ENVIRONMENT = 'production';
 const TIMEOUT_LOCK_INVII_MS = 90000;
 const TIMEOUT_LOCK_SCRUTINIO_MS_14110 = 30000;
@@ -2712,7 +2713,15 @@ function validaDatiScrutinio(body) {
   const totaleComune = campi[0] + campi[1] + campi[2] + campi[3];
   const totaleMunicipio = campi[4] + campi[5] + campi[6] + campi[7];
   if (totaleComune !== votanti || totaleMunicipio !== votanti) {
-    return 'Il totale delle schede Comune e Municipio deve coincidere con i votanti.';
+    // 14.3.1: piccolo scarto ammesso solo se l'app lo ha segnalato esplicitamente.
+    const scartoComune = totaleComune - votanti;
+    const scartoMunicipio = totaleMunicipio - votanti;
+    const scartoMax = Math.max(Math.abs(scartoComune), Math.abs(scartoMunicipio));
+    if (body.scartoSchedeConfermato !== true || scartoMax > SCARTO_SCHEDE_MAX_BACKEND) {
+      return 'Il totale delle schede Comune e Municipio deve coincidere con i votanti.';
+    }
+    body.note = '[SCARTO SCHEDE DA VERIFICARE: Comune ' + (scartoComune > 0 ? '+' : '') + scartoComune +
+      ', Municipio ' + (scartoMunicipio > 0 ? '+' : '') + scartoMunicipio + ' rispetto ai votanti] ' + String(body.note || '');
   }
   const gruppi = [
     [body.liste || [], 'nome', 'voti', 'Liste'],
@@ -7286,6 +7295,34 @@ function leggiDashboardQuickWeb1417_(dashboardToken) {
   return risposta;
 }
 
+// 14.2.2: preferenze per candidato, sola lettura, per il Control Center.
+// Restituisce solo gli invii attivi (presenti nel live) e non modifica alcun foglio.
+function leggiPreferenzeDashboard1422_(idAttivi) {
+  const out = [];
+  try {
+    const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(FOGLI.PREFERENZE);
+    if (!sh || sh.getLastRow() < 2) return out;
+    const valori = sh.getDataRange().getValues();
+    const idx = mappaIntestazioni(valori[0]);
+    for (let i = 1; i < valori.length; i++) {
+      const r = valori[i];
+      const id = String(valoreColonna(r, idx, ['ID Invio']) || '').trim();
+      if (!id || !idAttivi[id]) continue;
+      const candidato = String(valoreColonna(r, idx, ['Candidato']) || '').trim();
+      if (!candidato) continue;
+      out.push({
+        idInvio: id,
+        municipio: normalizzaMunicipioStorico_(valoreColonna(r, idx, ['Municipio'])),
+        sezione: normalizzaSezione_(valoreColonna(r, idx, ['Sezione'])),
+        livello: normalizzaLivelloDashboard_(valoreColonna(r, idx, ['Livello'])),
+        candidato: candidato,
+        voti: Number(valoreColonna(r, idx, ['Preferenze', 'Voti']) || 0)
+      });
+    }
+  } catch (e) {}
+  return out;
+}
+
 function costruisciDashboardResults1417_(accesso) {
   const iniziato = Date.now();
   const rev = revisioniDashboard1417_();
@@ -7417,6 +7454,7 @@ function costruisciDashboardResults1417_(accesso) {
     source: 'dashboard-live-results-1417',
     resultsRevision: rev.results,
     scrutiniDettaglio: scrutiniDettaglio,
+    preferenzeCandidati: leggiPreferenzeDashboard1422_(scrutiniDettaglio.reduce(function(m, x) { m[x.idInvio] = true; return m; }, {})),
     risultatiListe: risultatiListe,
     riepilogoFdi: riepilogoFdi,
     configurazioneFdi: {
@@ -7467,6 +7505,7 @@ function leggiDashboardCompatWeb1417_(dashboardToken) {
   return Object.assign({}, quick, {
     serverTime: new Date().toISOString(),
     risultatiListe: results.risultatiListe || [],
+    preferenzeCandidati: results.preferenzeCandidati || [],
     scrutiniDettaglio: results.scrutiniDettaglio || quick.scrutiniDettaglio || [],
     riepilogoFdi: results.riepilogoFdi || {},
     configurazioneFdi: results.configurazioneFdi || {},

@@ -1,0 +1,17 @@
+19c19,20
+< const CODICE_BACKEND_VERSIONE = '14.3.0-preferenze-production';
+---
+> const SCARTO_SCHEDE_MAX_BACKEND = 5;
+> const CODICE_BACKEND_VERSIONE = '14.3.1-scarto-schede-production';
+2715c2716,2724
+<     return 'Il totale delle schede Comune e Municipio deve coincidere con i votanti.';
+---
+>     // 14.3.1: piccolo scarto ammesso solo se l'app lo ha segnalato esplicitamente.
+>     const scartoComune = totaleComune - votanti;
+>     const scartoMunicipio = totaleMunicipio - votanti;
+>     const scartoMax = Math.max(Math.abs(scartoComune), Math.abs(scartoMunicipio));
+>     if (body.scartoSchedeConfermato !== true || scartoMax > SCARTO_SCHEDE_MAX_BACKEND) {
+>       return 'Il totale delle schede Comune e Municipio deve coincidere con i votanti.';
+>     }
+>     body.note = '[SCARTO SCHEDE DA VERIFICARE: Comune ' + (scartoComune > 0 ? '+' : '') + scartoComune +
+>       ', Municipio ' + (scartoMunicipio > 0 ? '+' : '') + scartoMunicipio + ' rispetto ai votanti] ' + String(body.note || '');

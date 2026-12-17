@@ -37,3 +37,22 @@ Il backend non cambia.
 
 ### Iscritti (14.2.2)
 - `data/elettori-ix.json` aggiornato dall'elenco ufficiale con iscritti (173 sezioni, 142.275 elettori): 126 sezioni "trascrizione pubblica di dati Eligendo" (esatti), 47 "ricostruiti da votanti e affluenza" (campo `stimate`). L'app e il Control Center mostrano "(stima)" solo per queste 47. Le sezioni ospedaliere 2582, 2584, 2585 non hanno iscritti indicati.
+
+### 14.2.3
+- Corretto: aggiungendo un nuovo seggio da "Aggiungi un nuovo seggio" l'app chiedeva di nuovo nome e telefono (campi nascosti e vuoti). Ora usa i dati già salvati. Test: `tests/aggiungi_seggio_test.js`.
+
+## Control Center 14.3.0 + Backend 14.3.0-preferenze
+- Nuova grafica: barra di navigazione in alto, tema scuro (predefinito) e chiaro con pulsante, schede arrotondate.
+- Nuova vista **Preferenze**: sceglie un candidato e mostra, per ogni seggio o sezione, la posizione ("2° / 12"), i voti di distacco dal primo, i primi 3 e il candidato scelto. Ordine "Più forte / Meno forte", voto Comune o Municipio. Totale Municipio IX in cima.
+- Backend: nuovo campo `preferenzeCandidati` nella risposta dei risultati del Control Center (sola lettura, solo invii attivi). Vedi `backend/MODIFICHE_Code_14.3.0.diff`. Senza l'aggiornamento del backend la vista resta vuota ("in attesa dei dati"); il resto funziona.
+
+### 14.2.4 — sezioni solo da assegnazione
+- Nuova impostazione `allowManualSectionSelection` in `config.js` (predefinita `false`). In produzione il rappresentante non può più aggiungere o scegliere sezioni a mano: vede solo quelle assegnate nel foglio Rappresentanti (Rete Seggi). Se il codice non ha sezioni, l'app mostra "Nessuna sezione assegnata" con il pulsante Esci. Nascosti il form di scelta, la ricerca per via, "Rimuovi" e il pulsante di gestione seggi.
+- Per le prove in locale: impostare `allowManualSectionSelection: true`.
+- Test: `tests/aggiungi_seggio_test.js` aggiornato.
+
+### 14.2.5 + Backend 14.3.1
+- **Scarto schede**: un piccolo scarto (fino a 5) tra totale schede e votanti non blocca più l'invio. L'app lo mostra come avviso, il riepilogo lo evidenzia, e l'invio parte con `scartoSchedeConfermato`. Il backend lo accetta solo con quel flag e scarto ≤ 5, e antepone alle note `[SCARTO SCHEDE DA VERIFICARE: …]` così il coordinamento lo vede. Oltre 5 resta bloccato. Test: `tests/test_scarto_schede.js`, `tests/scarto_frontend_test.js`.
+- **Elettori anomali**: se gli elettori inseriti differiscono di oltre il 20% dall'elenco ufficiale, l'app avvisa (nello scrutinio) o chiede conferma (nella modifica elettori). Non blocca.
+- Docs: `docs/BACKUP_E_AMBIENTE_DI_PROVA.md`.
+- Non fatti, di proposito: account personali + 2FA per il Control Center e controllo server-side degli orari (modifiche delicate al backend di produzione, da fare con un ambiente di prova); avvisi automatici per orario (dipendono dagli orari configurati).

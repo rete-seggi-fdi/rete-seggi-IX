@@ -1,0 +1,16 @@
+const fs=require('fs');
+const src=fs.readFileSync(__dirname+'/../control-center.js','utf8');
+const m=src.match(/function hasCoord_[\s\S]*?function storicoHtml_[^\n]*\n/);
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+let storicoIx=JSON.parse(fs.readFileSync(__dirname+'/../data/storico-ix.json','utf8')).sezioni;
+const f=new Function('esc','storicoIx',m[0]+';return {storicoRighe_,storicoHtml_,hasCoord_}')(esc,storicoIx);
+const assert=require('assert');
+assert.strictEqual(Object.keys(storicoIx).length,176);
+const r=f.storicoRighe_('1667');console.log(r.join('\n'));
+assert(r.some(x=>/^Sì: \d+,\d\d%$/.test(x)));assert(r.some(x=>/Lunedì ore 15: \d+,\d\d%/.test(x)));assert(r.some(x=>/CDX: .*CSX\+M5S/.test(x)));
+assert(f.storicoRighe_('2582'));
+assert(!f.hasCoord_({lat:null,lng:null}));assert(f.hasCoord_({lat:41.8,lng:12.4}));
+const reg=JSON.parse(fs.readFileSync(__dirname+'/../data/sezioni-ix-control.json','utf8')).sezioni;
+const pl=JSON.parse(fs.readFileSync(__dirname+'/../data/plessi-ix-geocodificati.json','utf8')).plessi;
+const ps=new Set(pl.flatMap(p=>p.sezioni.map(Number)));assert.strictEqual(reg.length,176);assert(reg.every(x=>ps.has(Number(x.sezione))));
+console.log('Storico test OK');

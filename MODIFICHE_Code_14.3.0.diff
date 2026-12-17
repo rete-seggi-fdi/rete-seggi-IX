@@ -1,0 +1,37 @@
+19c19
+< const CODICE_BACKEND_VERSIONE = '14.1.11-livello-hardening-production';
+---
+> const CODICE_BACKEND_VERSIONE = '14.3.0-preferenze-production';
+7288a7289,7316
+> // 14.2.2: preferenze per candidato, sola lettura, per il Control Center.
+> // Restituisce solo gli invii attivi (presenti nel live) e non modifica alcun foglio.
+> function leggiPreferenzeDashboard1422_(idAttivi) {
+>   const out = [];
+>   try {
+>     const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(FOGLI.PREFERENZE);
+>     if (!sh || sh.getLastRow() < 2) return out;
+>     const valori = sh.getDataRange().getValues();
+>     const idx = mappaIntestazioni(valori[0]);
+>     for (let i = 1; i < valori.length; i++) {
+>       const r = valori[i];
+>       const id = String(valoreColonna(r, idx, ['ID Invio']) || '').trim();
+>       if (!id || !idAttivi[id]) continue;
+>       const candidato = String(valoreColonna(r, idx, ['Candidato']) || '').trim();
+>       if (!candidato) continue;
+>       out.push({
+>         idInvio: id,
+>         municipio: normalizzaMunicipioStorico_(valoreColonna(r, idx, ['Municipio'])),
+>         sezione: normalizzaSezione_(valoreColonna(r, idx, ['Sezione'])),
+>         livello: normalizzaLivelloDashboard_(valoreColonna(r, idx, ['Livello'])),
+>         candidato: candidato,
+>         voti: Number(valoreColonna(r, idx, ['Preferenze', 'Voti']) || 0)
+>       });
+>     }
+>   } catch (e) {}
+>   return out;
+> }
+> 
+7419a7448
+>     preferenzeCandidati: leggiPreferenzeDashboard1422_(scrutiniDettaglio.reduce(function(m, x) { m[x.idInvio] = true; return m; }, {})),
+7469a7499
+>     preferenzeCandidati: results.preferenzeCandidati || [],
