@@ -497,7 +497,7 @@ window.addEventListener('offline', () => { aggiornaStatoConnessione(); renderNot
 async function caricaDatiMunicipio(mu) {
   const cacheKey = LS.MUN_DATA(mu);
   try {
-    const res = await fetch('data/municipio-' + mu + '.json?v=1422', { cache: 'force-cache' });
+    const res = await fetch('data/municipio-' + mu + '.json?v=1423', { cache: 'force-cache' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     saveJSON(cacheKey, data);
@@ -1242,8 +1242,10 @@ async function onCercaVia() {
 async function onConfermaSetup() {
   const errBox = $('#setupErrore');
   errBox.hidden = true;
-  const nome = $('#inputNome').value.trim();
-  const telefono = $('#inputTelefono').value.trim();
+  // Se la scheda "I tuoi dati" è nascosta (si sta aggiungendo un seggio), i campi sono vuoti:
+  // si usano i dati già salvati del rappresentante.
+  const nome = $('#inputNome').value.trim() || String((STATE.persona && STATE.persona.nome) || '').trim();
+  const telefono = $('#inputTelefono').value.trim() || String((STATE.persona && STATE.persona.telefono) || '').trim();
   const mu = $('#selectMunicipio').value;
   const sezioneInput = $('#inputSezione').value.trim();
 
@@ -1481,7 +1483,7 @@ function applicaElettoriRiferimento_() {
 async function caricaElettoriRiferimento() {
   try {
     if (!ELETTORI_RIFERIMENTO) {
-      const r = await fetch('data/elettori-ix.json?v=1422');
+      const r = await fetch('data/elettori-ix.json?v=1423');
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const d = await r.json();
       ELETTORI_RIFERIMENTO = (d && d.sezioni) || {};
